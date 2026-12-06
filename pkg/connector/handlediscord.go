@@ -583,6 +583,30 @@ func (d *DiscordClient) handleChannelCreate(ctx context.Context, ch *discordgo.C
 
 func (d *DiscordClient) bridgeGuildChannel(ctx context.Context, ch *discordgo.Channel) {
 	log := zerolog.Ctx(ctx)
+	if d.connector.Config.ThreadPortals {
+		var parentKey networkid.PortalKey
+		if ch.Type == discordgo.ChannelTypeGuildText || ch.Type == discordgo.ChannelTypeGuildNews {
+			parentKey = d.channelSpacePortalKey(ch.ID)
+		} else if isThread(ch) {
+			parent := d.channelWithID(ctx, ch.ParentID)
+			if parent == nil {
+				return
+			}
+			if isPostChannel(parent) {
+				parentKey = d.guildChannelPortalKey(parent.ID)
+			} else {
+				parentKey = d.channelSpacePortalKey(parent.ID)
+			}
+		}
+		if parentKey.ID != "" {
+			if err := d.ensurePortal(ctx, parentKey, nil); err != nil {
+				log.Err(err).Msg("Failed to ensure channel grouping space")
+				return
+			}
+			d.queueChannelResync(ctx, ch)
+			return
+		}
+	}
 
 	// If the channel is under a category, ensure that the corresponding parent
 	// space exists first, so m.bridge is correct.
@@ -605,6 +629,12 @@ func (d *DiscordClient) bridgeGuildChannel(ctx context.Context, ch *discordgo.Ch
 }
 
 func (d *DiscordClient) handleChannelUpdate(ctx context.Context, upd *discordgo.ChannelUpdate) error {
+	if d.connector.Config.ThreadPortals && upd.GuildID != "" {
+		if d.shouldBridgeChannel(ctx, upd.Channel) {
+			d.bridgeGuildChannel(ctx, upd.Channel)
+		}
+		return nil
+	}
 	if upd.BeforeUpdate == nil {
 		// Channel doesn't exist in the discordgo's state; don't bother bridging.
 		return nil
@@ -677,12 +707,16 @@ func (d *DiscordClient) handleChannelDelete(ctx context.Context, evt *discordgo.
 		Stringer("deleted_channel_portal_key", portalKey).Logger()
 
 	log.Debug().Msg("Handling channel deletion")
-	d.queueChatDelete(portalKey, evt.Channel.GuildID)
+	if d.connector.Config.ThreadPortals && (evt.Type == discordgo.ChannelTypeGuildText || evt.Type == discordgo.ChannelTypeGuildNews) {
+		d.queueChatDelete(d.channelSpacePortalKey(evt.ID), evt.GuildID, true)
+	} else {
+		d.queueChatDelete(portalKey, evt.Channel.GuildID, d.connector.Config.ThreadPortals && isPostChannel(evt.Channel))
+	}
 
 	return nil
 }
 
-func (d *DiscordClient) queueChatDelete(portalKey networkid.PortalKey, deletedChannelGuildID string) {
+func (d *DiscordClient) queueChatDelete(portalKey networkid.PortalKey, deletedChannelGuildID string, children ...bool) {
 	ts := time.Now()
 
 	onlyForMe := true
@@ -692,30 +726,44 @@ func (d *DiscordClient) queueChatDelete(portalKey networkid.PortalKey, deletedCh
 		onlyForMe = false
 	}
 
-	d.UserLogin.QueueRemoteEvent(&simplevent.ChatDelete{
+	d.UserLogin.QueueRemoteEvent(makeChatDelete(portalKey, ts, onlyForMe, len(children) > 0 && children[0]))
+}
+
+func makeChatDelete(portalKey networkid.PortalKey, ts time.Time, onlyForMe, children bool) *simplevent.ChatDelete {
+	return &simplevent.ChatDelete{
 		EventMeta: simplevent.EventMeta{
 			Type:      bridgev2.RemoteEventChatDelete,
 			PortalKey: portalKey,
 			Timestamp: ts,
 		},
 		OnlyForMe: onlyForMe,
+		Children:  children,
 		// Do not pass Children: true as deleting a guild channel category
 		// merely detaches the parent_id from all child channels.
 		// CHANNEL_UPDATE events will be dispatched for all child channels,
 		// which should reparent them.
-	})
+	}
 }
 
 func (d *DiscordClient) handleThreadUpdate(ctx context.Context, thread *discordgo.Channel) error {
 	if thread == nil || !isThread(thread) {
 		return nil
 	}
-	return d.upsertThreadInfoFromChannel(ctx, thread)
+	if err := d.upsertThreadInfoFromChannel(ctx, thread); err != nil {
+		return err
+	}
+	if d.connector.Config.ThreadPortals && d.shouldBridgeChannel(ctx, thread) {
+		d.bridgeGuildChannel(ctx, thread)
+	}
+	return nil
 }
 
 func (d *DiscordClient) handleThreadDelete(ctx context.Context, thread *discordgo.Channel) error {
 	if thread == nil || thread.ID == "" {
 		return nil
+	}
+	if d.connector.Config.ThreadPortals {
+		d.queueChatDelete(d.guildChannelPortalKey(thread.ID), thread.GuildID)
 	}
 	return d.connector.DB.Thread.DeleteByThreadChannelID(ctx, string(d.UserLogin.ID), thread.ID)
 }
@@ -928,6 +976,9 @@ func (d *DiscordClient) handleMessageAck(ctx context.Context, ack *discordgo.Mes
 // existing room) exists for a given Discord channel ID.
 func (d *DiscordClient) channelIsBridged(ctx context.Context, channelID string) (bool, *router.Route) {
 	log := zerolog.Ctx(ctx)
+	if d.connector.Config.ThreadPortals && d.requireNativeChannel(ctx, channelID, false) != nil {
+		return false, nil
+	}
 
 	route, err := d.Route(ctx, channelID)
 	if err != nil {
@@ -1294,7 +1345,7 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		}
 	case *discordgo.ChannelUpdate:
 		bridged, _ := d.channelIsBridged(ctx, evt.ID)
-		if !bridged {
+		if !bridged && !d.connector.Config.ThreadPortals {
 			return
 		}
 		err := d.handleChannelUpdate(ctx, evt)
@@ -1302,7 +1353,11 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 			log.Err(err).Msg("Failed to handle channel update")
 		}
 	case *discordgo.ChannelDelete:
-		existingPortal, err := d.connector.Bridge.GetExistingPortalByKey(ctx, d.portalKeyForChannel(evt.Channel))
+		deleteKey := d.portalKeyForChannel(evt.Channel)
+		if d.connector.Config.ThreadPortals && (evt.Type == discordgo.ChannelTypeGuildText || evt.Type == discordgo.ChannelTypeGuildNews) {
+			deleteKey = d.channelSpacePortalKey(evt.ID)
+		}
+		existingPortal, err := d.connector.Bridge.GetExistingPortalByKey(ctx, deleteKey)
 		if err != nil {
 			log.Err(err).Msg("Failed to look up existing portal for deleted channel")
 			return
@@ -1327,6 +1382,21 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		}
 		if err := d.handleRecipientRemove(ctx, evt, route); err != nil {
 			log.Err(err).Msg("Failed to handle channel recipient remove")
+		}
+	case *discordgo.ThreadMemberUpdate:
+		if evt.ThreadMember != nil && (evt.UserID == "" || evt.UserID == d.Session.State.User.ID) {
+			d.setThreadRevoked(evt.ID, false)
+		}
+	case *discordgo.ThreadMembersUpdate:
+		for _, userID := range evt.RemovedMembers {
+			if userID == d.Session.State.User.ID {
+				d.setThreadRevoked(evt.ID, true)
+			}
+		}
+		for _, member := range evt.AddedMembers {
+			if member.UserID == d.Session.State.User.ID {
+				d.setThreadRevoked(evt.ID, false)
+			}
 		}
 	case *discordgo.ThreadCreate:
 		err := d.handleThreadUpdate(ctx, evt.Channel)

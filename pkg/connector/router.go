@@ -80,6 +80,11 @@ func (d *DiscordClient) Route(ctx context.Context, channelID string) (*router.Ro
 		// threads via m.thread right now.
 		r.PortalChannelID = dbThread.ParentChannelID
 		r.PortalKey = d.guildChannelPortalKey(dbThread.ParentChannelID)
+		if d.connector.Config.ThreadPortals {
+			r.PortalChannelID = channelID
+			r.PortalKey = d.guildChannelPortalKey(channelID)
+			r.ThreadPortal = true
+		}
 
 		if ch == nil {
 			return &r, nil
@@ -118,6 +123,11 @@ func (d *DiscordClient) Route(ctx context.Context, channelID string) (*router.Ro
 			r.PortalChannelID = thread.ParentChannelID
 			r.PortalKey = d.guildChannelPortalKey(thread.ParentChannelID)
 			r.FromThread = &thread
+			if d.connector.Config.ThreadPortals {
+				r.PortalChannelID = channelID
+				r.PortalKey = d.guildChannelPortalKey(channelID)
+				r.ThreadPortal = true
+			}
 		}
 	} else {
 		r.PortalKey = d.portalKeyForChannel(ch)

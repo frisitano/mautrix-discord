@@ -89,3 +89,7 @@ proxy_direct_media: false
 # message content, or attachment data are never incorporated into the reported
 # information.
 report_scrubbed_account_standing: false
+
+# Fresh-login-only representation: native threads get independent portal rooms.
+# Requires split_portals; changing an existing login is rejected, not migrated.
+thread_portals: false

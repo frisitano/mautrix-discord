@@ -204,6 +204,9 @@ func (d *DiscordClient) startThreadFromMatrix(
 }
 
 func (d *DiscordClient) queueMissingPostStarter(ctx context.Context, msg *discordgo.Message, route *router.Route) {
+	if route.ThreadPortal {
+		return
+	} // Its own portal backfills the native thread directly.
 	thread := route.FromThread
 	if thread == nil || thread.RootMessageID == "" || thread.RootMessageID == msg.ID {
 		return

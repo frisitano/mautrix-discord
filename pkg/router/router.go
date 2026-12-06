@@ -63,10 +63,13 @@ type Route struct {
 
 	// Non-nil if Channel is a thread and the thread was found in state.
 	FromThread *discorddb.Thread
+
+	// ThreadPortal is an independent real portal, not m.thread in its parent.
+	ThreadPortal bool
 }
 
 func (r *Route) FromThreadRootMessageID() *networkid.MessageID {
-	if r.FromThread == nil {
+	if r.ThreadPortal || r.FromThread == nil {
 		return nil
 	}
 

@@ -72,6 +72,14 @@ func (dl *DiscordGenericLogin) FinalizeCreatingLogin(ctx context.Context, token 
 		return nil, userVisibleLoginError(ctx, fmt.Errorf("couldn't request self user (bad credentials?): %w", err))
 	}
 	dl.DiscordUser = self
+	for _, existing := range dl.User.GetUserLogins() {
+		if existing.ID == discordid.MakeUserLoginID(self.ID) {
+			if err := validatePortalMode(dl.connector.Config.ThreadPortals, existing.Metadata.(*discordid.UserLoginMetadata).PortalMode); err != nil {
+				dl.Cancel()
+				return nil, err
+			}
+		}
+	}
 
 	log.Info().Msg("Fetched @me")
 	ul, err := dl.User.NewLogin(ctx, &database.UserLogin{
@@ -81,6 +89,7 @@ func (dl *DiscordGenericLogin) FinalizeCreatingLogin(ctx context.Context, token 
 		RemoteProfile: makeRemoteProfile(self, nil),
 		RemoteName:    makeRemoteName(self),
 		Metadata: &discordid.UserLoginMetadata{
+			PortalMode:       portalMode(dl.connector.Config.ThreadPortals),
 			Token:            token,
 			HeartbeatSession: session.HeartbeatSession,
 		},

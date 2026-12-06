@@ -34,3 +34,51 @@ the standard bridge executable is not part of this prototype validation.
 - Run fake native/bridge/store/client/UI paths and review the exact final branch.
 
 No live credentials or existing user databases belong in this repository.
+
+## Implemented thread-room representation
+
+`thread_portals: true` is an opt-in, fresh-login representation. The embedding
+factory enables it and requires `split_portals`, so each account owns its own
+portal hierarchy. Missing login metadata means the upstream Matrix-thread mode;
+loading or refreshing that login in the other mode is rejected. `CopyFrom`
+retains the existing representation. There is no migration or history rewrite.
+
+A guild is a real grouping space. A text/news channel has a namespaced
+`~channel:<native ID>` grouping space containing its ordinary main chat and real
+thread chats. A forum/media channel itself is a space containing post chats.
+Only native channel IDs become action targets; grouping IDs never become REST
+channel IDs. Thread routes retain native parent/root metadata but omit the
+Matrix `m.thread` relation. Thread ID and starter-message ID remain distinct.
+
+Known thread create/update/list events publish normal chat resyncs. Thread
+removal deletes only that thread; text/news parent removal deletes its own
+wrapper hierarchy, while category removal only detaches children. Partial list
+syncs do not imply deletion. Discovery covers accessible channels and threads
+already supplied by the gateway/state, not automatic private-thread joins or
+unbounded archived-thread enumeration. Newly visible parent channels refresh
+both wrapper metadata and their main chat.
+
+Actions/backfill require known current access. Unknown permission calculations
+fail closed. Private threads require own membership or ManageThreads; explicit
+membership removal overrides stale library cache evidence. Archived/locked or
+unknown-state threads cannot be sent into automatically. History/read ACKs can
+still operate on accessible archived threads. Legacy Matrix-thread redirects
+are rejected in room-per-thread mode, and reply/edit/reaction/delete/ACK targets
+must belong to the exact original account and portal. Incoming ACKs omit a
+Matrix-thread root in this mode. These checks do not erase previously cached
+content or revoke already accepted remote operations/CDN URLs.
+
+Existing native text, formatted text, replies, edits, deletion, reactions,
+attachments, stickers, profiles and history conversion stay on upstream
+bridgev2 paths. Synthetic tests prove selected routing, access, native ACK,
+delete/history request paths and hierarchy semantics; they do not certify all
+inherited functionality or real Discord acceptance. No voice/video calling,
+new forum-post creation, full archived-thread discovery or representation
+migration is implemented. Logout retains upstream disconnect/local-removal
+semantics, not a promise of remote token revocation.
+
+Concurrent transaction nonces are now monotonic within one process, including
+multiple sends in one millisecond and local clock rollback. This is not global
+cross-process uniqueness. Native rate-limit/backoff, gateway reconnect and
+required-action handling remain upstream-owned; no retry escalation, bypass or
+stealth mechanism was added.

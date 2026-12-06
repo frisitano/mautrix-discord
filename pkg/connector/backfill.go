@@ -19,6 +19,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"time"
@@ -45,8 +46,20 @@ func (d *DiscordClient) FetchMessages(ctx context.Context, fetchParams bridgev2.
 		return nil, bridgev2.ErrNotLoggedIn
 	}
 
+	if d.connector.Config.ThreadPortals && fetchParams.ThreadRoot != "" {
+		return nil, fmt.Errorf("open the thread portal instead of backfilling a legacy Matrix thread")
+	}
+	if err := d.requireMessageTarget(fetchParams.Portal, fetchParams.AnchorMessage); err != nil {
+		return nil, err
+	}
 	parentChannelID := discordid.ParseChannelPortalID(fetchParams.Portal.ID)
 	channelID := parentChannelID
+	if parentChannelID == "" {
+		return &bridgev2.FetchMessagesResponse{Forward: fetchParams.Forward}, nil
+	}
+	if err := d.requireNativeChannel(ctx, channelID, false); err != nil {
+		return nil, err
+	}
 	if fetchParams.ThreadRoot == "" && isPostChannel(d.channelWithID(ctx, parentChannelID)) {
 		return &bridgev2.FetchMessagesResponse{Forward: fetchParams.Forward}, nil
 	}
@@ -209,7 +222,7 @@ func (d *DiscordClient) FetchMessages(ctx context.Context, fetchParams bridgev2.
 			Reactions:        d.ownBackfillReactions(ctx, msg),
 		})
 
-		if fetchParams.ThreadRoot == "" && msg.Flags&discordgo.MessageFlagsHasThread != 0 {
+		if !d.connector.Config.ThreadPortals && fetchParams.ThreadRoot == "" && msg.Flags&discordgo.MessageFlagsHasThread != 0 {
 			latest := ""
 			if msg.Thread != nil {
 				latest = msg.Thread.LastMessageID

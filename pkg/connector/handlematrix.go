@@ -69,6 +69,16 @@ func (d *DiscordClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.M
 	if !d.IsLoggedIn() {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
+	if err := d.requireNativeChannel(ctx, discordid.ParseChannelPortalID(msg.Portal.ID), true); err != nil {
+		return nil, err
+	}
+	if err := d.requireMessageTarget(msg.Portal, msg.ReplyTo); err != nil {
+		return nil, err
+	}
+
+	if d.connector.Config.ThreadPortals && msg.ThreadRoot != nil {
+		return nil, fmt.Errorf("open the Discord thread chat instead of nesting Matrix threads")
+	}
 
 	log := zerolog.Ctx(ctx).With().Str("action", "matrix message send").Logger()
 	ctx = log.WithContext(ctx)
@@ -352,6 +362,12 @@ func (d *DiscordClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.Matr
 	if !d.IsLoggedIn() {
 		return bridgev2.ErrNotLoggedIn
 	}
+	if err := d.requireNativeChannel(ctx, discordid.ParseChannelPortalID(msg.Portal.ID), true); err != nil {
+		return err
+	}
+	if err := d.requireMessageTarget(msg.Portal, msg.EditTarget); err != nil {
+		return err
+	}
 
 	log := zerolog.Ctx(ctx).With().Str("action", "matrix message edit").Logger()
 	ctx = log.WithContext(ctx)
@@ -429,6 +445,12 @@ func (d *DiscordClient) HandleMatrixReaction(ctx context.Context, reaction *brid
 	if !d.IsLoggedIn() {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
+	if err := d.requireNativeChannel(ctx, discordid.ParseChannelPortalID(reaction.Portal.ID), true); err != nil {
+		return nil, err
+	}
+	if err := d.requireMessageTarget(reaction.Portal, reaction.TargetMessage); err != nil {
+		return nil, err
+	}
 
 	portal := reaction.Portal
 	meta := portal.Metadata.(*discordid.PortalMetadata)
@@ -465,8 +487,14 @@ func (d *DiscordClient) HandleMatrixReactionRemove(ctx context.Context, removal 
 	if !d.IsLoggedIn() {
 		return bridgev2.ErrNotLoggedIn
 	}
+	if err := d.requireNativeChannel(ctx, discordid.ParseChannelPortalID(removal.Portal.ID), true); err != nil {
+		return err
+	}
 
 	removing := removal.TargetReaction
+	if d.connector.Config.ThreadPortals && (removing == nil || removing.Room != removal.Portal.PortalKey) {
+		return fmt.Errorf("reaction belongs to another Discord portal")
+	}
 	emojiID := removing.EmojiID
 	if strings.HasPrefix(string(emojiID), superReactionEmojiIDPrefix) {
 		return bridgev2.WrapErrorInStatus(errors.New("super reactions can't be removed from Matrix")).WithIsCertain(true).WithErrorAsMessage().WithErrorReason(event.MessageStatusUnsupported).WithStatus(event.MessageStatusFail)
@@ -477,6 +505,12 @@ func (d *DiscordClient) HandleMatrixReactionRemove(ctx context.Context, removal 
 	guildID := removal.Portal.Metadata.(*discordid.PortalMetadata).GuildID
 	targetMessage, err := d.UserLogin.Bridge.DB.Message.GetFirstPartByID(ctx, d.UserLogin.ID, removing.MessageID)
 	if err != nil {
+		return err
+	}
+	if d.connector.Config.ThreadPortals && targetMessage == nil {
+		return fmt.Errorf("reaction message target is unavailable")
+	}
+	if err := d.requireMessageTarget(removal.Portal, targetMessage); err != nil {
 		return err
 	}
 	if rootID := d.targetThreadRootID(ctx, parentChannelID, targetMessage); rootID != "" {
@@ -507,6 +541,12 @@ func (d *DiscordClient) HandleMatrixMessageRemove(ctx context.Context, removal *
 	if !d.IsLoggedIn() {
 		return bridgev2.ErrNotLoggedIn
 	}
+	if err := d.requireNativeChannel(ctx, discordid.ParseChannelPortalID(removal.Portal.ID), true); err != nil {
+		return err
+	}
+	if err := d.requireMessageTarget(removal.Portal, removal.TargetMessage); err != nil {
+		return err
+	}
 
 	guildID := removal.Portal.Metadata.(*discordid.PortalMetadata).GuildID
 	parentChannelID := discordid.ParseChannelPortalID(removal.Portal.ID)
@@ -533,6 +573,12 @@ func (d *DiscordClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridge
 	if !d.IsLoggedIn() {
 		return bridgev2.ErrNotLoggedIn
 	}
+	if err := d.requireNativeChannel(ctx, discordid.ParseChannelPortalID(msg.Portal.ID), false); err != nil {
+		return err
+	}
+	if err := d.requireMessageTarget(msg.Portal, msg.ExactMessage); err != nil {
+		return err
+	}
 
 	log := msg.Portal.Log.With().
 		Str("event_id", string(msg.EventID)).
@@ -544,6 +590,10 @@ func (d *DiscordClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridge
 	threadRootRemoteID := ""
 	threadID := msg.Receipt.ThreadID
 	threadScoped := threadID != "" && threadID != event.ReadReceiptThreadMain
+
+	if d.connector.Config.ThreadPortals && threadScoped {
+		return fmt.Errorf("legacy thread receipt is unavailable in thread portal mode")
+	}
 
 	if threadScoped {
 		rootMsg, err := d.UserLogin.Bridge.DB.Message.GetPartByMXID(ctx, threadID)
@@ -694,7 +744,11 @@ func (d *DiscordClient) viewingChannel(ctx context.Context, portal *bridgev2.Por
 func (d *DiscordClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
 	if !d.IsLoggedIn() {
 		return bridgev2.ErrNotLoggedIn
-	} else if !msg.IsTyping {
+	}
+	if err := d.requireNativeChannel(ctx, discordid.ParseChannelPortalID(msg.Portal.ID), false); err != nil {
+		return err
+	}
+	if !msg.IsTyping {
 		return nil
 	}
 

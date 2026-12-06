@@ -38,6 +38,7 @@ type PortalMetadata struct {
 }
 
 type UserLoginMetadata struct {
+	PortalMode       string                     `json:"portal_mode,omitempty"`
 	Token            string                     `json:"token"`
 	HeartbeatSession discordgo.HeartbeatSession `json:"heartbeat_session"`
 	BridgedGuildIDs  map[string]bool            `json:"bridged_guild_ids,omitempty"`

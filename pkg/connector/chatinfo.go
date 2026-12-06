@@ -211,6 +211,25 @@ func (d *DiscordClient) getChannelChatInfo(ctx context.Context, ch *discordgo.Ch
 		parentPortalID = ptr.Ptr(discordid.MakeChannelPortalIDWithID(ch.ParentID))
 	}
 
+	if d.connector.Config.ThreadPortals {
+		if isPostChannel(ch) {
+			roomType = database.RoomTypeSpace
+		}
+		if ch.Type == discordgo.ChannelTypeGuildText || ch.Type == discordgo.ChannelTypeGuildNews {
+			parentPortalID = ptr.Ptr(discordid.MakeChannelSpacePortalID(ch.ID))
+		} else if isThread(ch) {
+			parent := d.channelWithID(ctx, ch.ParentID)
+			if parent == nil {
+				return nil, fmt.Errorf("thread parent unavailable")
+			}
+			if isPostChannel(parent) {
+				parentPortalID = ptr.Ptr(discordid.MakeChannelPortalIDWithID(parent.ID))
+			} else {
+				parentPortalID = ptr.Ptr(discordid.MakeChannelSpacePortalID(parent.ID))
+			}
+		}
+	}
+
 	var memberList bridgev2.ChatMemberList
 	if channelIsPrivate(ch) {
 		memberList = d.getPrivateChannelMemberList(ch)
@@ -248,7 +267,7 @@ func (d *DiscordClient) getChannelChatInfo(ctx context.Context, ch *discordgo.Ch
 		UserLocal: &bridgev2.UserLocalPortalInfo{
 			MutedUntil: ptr.Ptr(d.channelMutedUntil(ch.GuildID, ch.ParentID, ch.ID)),
 		},
-		CanBackfill: true,
+		CanBackfill: roomType != database.RoomTypeSpace,
 
 		ExtraUpdates: func(ctx context.Context, portal *bridgev2.Portal) (changed bool) {
 			meta := portal.Metadata.(*discordid.PortalMetadata)
@@ -271,6 +290,28 @@ func (d *DiscordClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal
 		return nil, bridgev2.ErrNotLoggedIn
 	}
 
+	if parentID := discordid.ParseChannelSpacePortalID(portal.ID); parentID != "" {
+		if !d.connector.Config.ThreadPortals {
+			return nil, fmt.Errorf("channel spaces require thread portal mode")
+		}
+		ch := d.channelWithID(ctx, parentID)
+		if ch == nil || (ch.Type != discordgo.ChannelTypeGuildText && ch.Type != discordgo.ChannelTypeGuildNews) {
+			return nil, fmt.Errorf("channel space source unavailable")
+		}
+		info, err := d.getChannelChatInfo(ctx, ch)
+		if err != nil {
+			return nil, err
+		}
+		info.Type = ptr.Ptr(database.RoomTypeSpace)
+		info.CanBackfill = false
+		if ch.ParentID != "" {
+			info.ParentID = ptr.Ptr(discordid.MakeChannelPortalIDWithID(ch.ParentID))
+		} else {
+			info.ParentID = ptr.Ptr(discordid.MakeGuildPortalIDWithID(ch.GuildID))
+		}
+		info.Members.PowerLevels = &bridgev2.PowerLevelOverrides{EventsDefault: ptr.Ptr(100)}
+		return info, nil
+	}
 	guildID := discordid.ParseGuildPortalID(portal.ID)
 	if guildID != "" {
 		// Portal is a space representing a Discord guild.

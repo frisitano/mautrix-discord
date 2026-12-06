@@ -46,10 +46,12 @@ import (
 )
 
 type DiscordClient struct {
-	connector  *DiscordConnector
-	UserLogin  *bridgev2.UserLogin
-	Session    *discordgo.Session
-	httpClient *http.Client
+	threadAccessMu sync.RWMutex
+	revokedThreads map[string]bool
+	connector      *DiscordConnector
+	UserLogin      *bridgev2.UserLogin
+	Session        *discordgo.Session
+	httpClient     *http.Client
 
 	stopConnecting atomic.Pointer[context.CancelFunc]
 	gatewayReady   atomic.Bool
@@ -95,6 +97,12 @@ type DiscordClient struct {
 
 func (d *DiscordConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin) error {
 	meta := login.Metadata.(*discordid.UserLoginMetadata)
+	if d.Config.ThreadPortals && !d.Bridge.Config.SplitPortals {
+		return fmt.Errorf("thread portals require account-split portals")
+	}
+	if err := validatePortalMode(d.Config.ThreadPortals, meta.PortalMode); err != nil {
+		return err
+	}
 
 	var session *discordgo.Session
 	if meta.Token == "" {
@@ -874,10 +882,16 @@ func (d *DiscordClient) canSeeGuildChannel(ctx context.Context, ch *discordgo.Ch
 	perms, err := sess.State.UserChannelPermissions(myDiscordUserID, ch.ID)
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to get permissions in channel to determine if it's bridgeable")
-		return true
+		return false
 	}
 
-	canView := perms&discordgo.PermissionViewChannel > 0
+	d.threadAccessMu.RLock()
+	revoked := d.revokedThreads[ch.ID]
+	d.threadAccessMu.RUnlock()
+	canView := !revoked && perms&discordgo.PermissionViewChannel > 0
+	if ch.Type == discordgo.ChannelTypeGuildPrivateThread && perms&discordgo.PermissionManageThreads == 0 {
+		canView = canView && ch.Member != nil && (ch.Member.UserID == "" || ch.Member.UserID == myDiscordUserID) && (ch.Member.ID == "" || ch.Member.ID == ch.ID)
+	}
 	if ch.Type == discordgo.ChannelTypeGuildVoice || ch.Type == discordgo.ChannelTypeGuildStageVoice {
 		canView = canView && perms&discordgo.PermissionVoiceConnect > 0
 	}
@@ -1087,6 +1101,10 @@ func (d *DiscordClient) shouldBridgeChannel(
 	}
 
 	switch ch.Type {
+	case discordgo.ChannelTypeGuildPublicThread, discordgo.ChannelTypeGuildPrivateThread, discordgo.ChannelTypeGuildNewsThread:
+		if !d.connector.Config.ThreadPortals {
+			return false
+		}
 	case discordgo.ChannelTypeGuildText, discordgo.ChannelTypeGuildNews,
 		discordgo.ChannelTypeGuildVoice, discordgo.ChannelTypeGuildStageVoice,
 		discordgo.ChannelTypeGuildForum, discordgo.ChannelTypeGuildMedia:
@@ -1160,11 +1178,11 @@ func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
 	// Now that all possible parent spaces exist, we can fan out the syncing of
 	// all guild channels we can see.
 	for _, visibleCh := range visibleChannels {
-		d.queueChannelResync(ctx, visibleCh)
+		d.bridgeGuildChannel(ctx, visibleCh)
 	}
 
 	for _, thread := range guild.Threads {
-		err = d.upsertThreadInfoFromChannel(ctx, thread)
+		err = d.handleThreadUpdate(ctx, thread)
 		if err != nil {
 			log.Err(err).Str("thread_id", thread.ID).Msg("Failed to cache thread info during guild sync")
 		}

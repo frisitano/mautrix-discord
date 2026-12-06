@@ -33,6 +33,10 @@ var ExampleConfig string
 const defaultChannelNameTemplate = `{{if and .IsGuildChannel (not .IsCategory)}}#{{end}}{{.Name}}`
 
 type Config struct {
+	// ThreadPortals maps native thread channels to real, receiver-scoped rooms.
+	// Select once for a fresh login; existing histories are never migrated implicitly.
+	ThreadPortals bool `yaml:"thread_portals"`
+
 	Guilds struct {
 		BridgingGuildIDs []string `yaml:"bridging_guild_ids"`
 	} `yaml:"guilds"`

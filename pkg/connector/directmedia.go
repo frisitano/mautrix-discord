@@ -171,7 +171,14 @@ func (d *DiscordConnector) refreshAttachmentURL(
 	}
 
 	var requestOptions []discordgo.RequestOption
-	portalKey := discordid.MakeChannelPortalKey(parentChannelID, info.UserLoginID, d.Bridge.Config.SplitPortals)
+	portalChannelID := parentChannelID
+	if d.Config.ThreadPortals {
+		portalChannelID = channelID
+		if err := client.requireNativeChannel(ctx, channelID, false); err != nil {
+			return "", time.Time{}, err
+		}
+	}
+	portalKey := discordid.MakeChannelPortalKey(portalChannelID, info.UserLoginID, d.Bridge.Config.SplitPortals)
 	portal, err := d.Bridge.GetExistingPortalByKey(ctx, portalKey)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("failed to query portal for direct media: %w", err)

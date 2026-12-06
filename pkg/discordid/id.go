@@ -19,6 +19,7 @@ package discordid
 import (
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -45,9 +46,16 @@ var DeletedGuildUser = discordgo.User{
 const DiscordEpochMillis = 1420070400000
 
 // GenerateNonce creates a Discord-style snowflake nonce for message idempotency.
+var lastNonce atomic.Int64
+
 func GenerateNonce() string {
-	snowflake := (time.Now().UnixMilli() - DiscordEpochMillis) << 22
-	return strconv.FormatInt(snowflake, 10)
+	for {
+		previous := lastNonce.Load()
+		candidate := max((time.Now().UnixMilli()-DiscordEpochMillis)<<22, previous+1)
+		if lastNonce.CompareAndSwap(previous, candidate) {
+			return strconv.FormatInt(candidate, 10)
+		}
+	}
 }
 
 func MakeUserID(userID string) networkid.UserID {
@@ -95,6 +103,9 @@ func MakeChannelPortalIDWithID(channelID string) networkid.PortalID {
 }
 
 func ParseChannelPortalID(portalID networkid.PortalID) string {
+	if ParseGuildPortalID(portalID) != "" || ParseChannelSpacePortalID(portalID) != "" {
+		return ""
+	}
 	return string(portalID)
 }
 
@@ -172,5 +183,21 @@ func ParseGuildPortalID(portalID networkid.PortalID) string {
 		return guildID
 	}
 
+	return ""
+}
+
+// ChannelSpacePortalKeySigil is disjoint from native decimal channel IDs and
+// the existing guild-space namespace. Matrix room IDs are still assigned by
+// bridgev2; this is only an internal grouping portal key.
+const ChannelSpacePortalKeySigil = "~channel:"
+
+func MakeChannelSpacePortalID(channelID string) networkid.PortalID {
+	return networkid.PortalID(ChannelSpacePortalKeySigil + channelID)
+}
+func ParseChannelSpacePortalID(portalID networkid.PortalID) string {
+	raw := string(portalID)
+	if strings.HasPrefix(raw, ChannelSpacePortalKeySigil) {
+		return strings.TrimPrefix(raw, ChannelSpacePortalKeySigil)
+	}
 	return ""
 }

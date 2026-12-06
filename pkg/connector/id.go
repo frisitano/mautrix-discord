@@ -54,3 +54,9 @@ func (d *DiscordClient) guildPortalKey(guildID string) networkid.PortalKey {
 	wantReceiver := d.connector.Bridge.Config.SplitPortals
 	return discordid.MakeGuildPortalKey(guildID, d.UserLogin.ID, wantReceiver)
 }
+
+func (d *DiscordClient) channelSpacePortalKey(channelID string) networkid.PortalKey {
+	key := d.guildChannelPortalKey(channelID)
+	key.ID = discordid.MakeChannelSpacePortalID(channelID)
+	return key
+}
