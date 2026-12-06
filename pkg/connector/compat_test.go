@@ -1,8 +1,12 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/bwmarrin/discordgo"
+	"go.mau.fi/mautrix-discord/pkg/discordauth"
 	"net/http"
 	"reflect"
 	"strings"
@@ -72,5 +76,29 @@ func TestEmbeddedProxyUsesExistingHTTPSettings(t *testing.T) {
 	got, err := d.resolveHTTPClientSettings(context.Background(), "synthetic")
 	if err != nil || got.ProxyAddress != settings.ProxyAddress {
 		t.Fatal("changed proxy routing")
+	}
+}
+
+func TestLoginErrorsNeverEchoProviderSecrets(t *testing.T) {
+	const secret = "SYNTHETIC-CREDENTIAL-SENTINEL"
+	cases := []error{
+		errors.New(secret),
+		errors.New("error from client: " + secret),
+		discordauth.APIError{Message: secret, Code: discordauth.InvalidAuthenticationToken},
+		&discordgo.RESTError{Response: &http.Response{StatusCode: 400}, ResponseBody: []byte(secret), Message: &discordgo.APIErrorMessage{Code: 50035, Message: secret}},
+		&discordgo.RESTError{Response: &http.Response{StatusCode: 401}, ResponseBody: []byte(secret)},
+		&discordgo.RESTError{Response: &http.Response{StatusCode: 429}, ResponseBody: []byte(secret)},
+	}
+	for _, input := range cases {
+		var logs bytes.Buffer
+		logger := zerolog.New(&logs)
+		got := userVisibleLoginError(logger.WithContext(context.Background()), input)
+		body, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(got.Error(), secret) || strings.Contains(string(body), secret) || strings.Contains(logs.String(), secret) {
+			t.Fatalf("credential escaped error boundary: %s %s", body, logs.String())
+		}
 	}
 }

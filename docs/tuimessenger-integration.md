@@ -82,3 +82,16 @@ multiple sends in one millisecond and local clock rollback. This is not global
 cross-process uniqueness. Native rate-limit/backoff, gateway reconnect and
 required-action handling remain upstream-owned; no retry escalation, bypass or
 stealth mechanism was added.
+
+## Credential boundary
+
+Login errors use fixed user-facing messages and numeric status/code fields. Raw
+provider bodies, nested field errors, transport errors, CAPTCHA extraction JS
+and unexpected ACK token values are not attached to these connector login
+responses/logs. Synthetic sentinel coverage checks both serialized responses
+and logger output. This is a bounded connector-boundary audit, not a guarantee
+about arbitrary debug instrumentation or every dependency. No real token was
+used; stored-token ownership, keychain behaviour and remote session revocation
+remain unvalidated. Normal bridgev2 login metadata still persists an operator-
+provided token when a login is explicitly performed; this prototype does not
+change it into an encrypted secrets vault.

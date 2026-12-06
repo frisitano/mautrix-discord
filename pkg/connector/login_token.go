@@ -57,7 +57,7 @@ func (dl *DiscordTokenLogin) SubmitUserInput(ctx context.Context, input map[stri
 
 	ul, err := dl.FinalizeCreatingLogin(ctx, token)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't login from token: %w", err)
+		return nil, err
 	}
 
 	return &bridgev2.LoginStep{

@@ -18,7 +18,6 @@ package connector
 
 import (
 	"context"
-	"fmt"
 
 	"maunium.net/go/mautrix/bridgev2"
 )
@@ -66,7 +65,7 @@ func (d *DiscordConnector) CreateLogin(ctx context.Context, user *bridgev2.User,
 	case LoginFlowIDMachine:
 		mach, err := NewDiscordMachineLogin(ctx, &login)
 		if err != nil {
-			return nil, fmt.Errorf("failed to set up discord login machine: %w", err)
+			return nil, userVisibleLoginError(ctx, err)
 		}
 
 		return mach, nil

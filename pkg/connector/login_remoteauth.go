@@ -77,7 +77,7 @@ func (dl *DiscordRemoteAuthLogin) StartWithParams(ctx context.Context, params br
 	if params.HTTP == nil || params.WebSocketHTTP == nil {
 		restClient, wsClient, err = dl.connector.resolveTransport(ctx, "login", dl.connector.Config.ProxyLoginRemoteAuth)
 		if err != nil {
-			return nil, fmt.Errorf("couldn't resolve proxy for remoteauth: %w", err)
+			return nil, userVisibleLoginError(ctx, err)
 		}
 	}
 	if params.HTTP != nil {
@@ -94,7 +94,7 @@ func (dl *DiscordRemoteAuthLogin) StartWithParams(ctx context.Context, params br
 	}
 	client, err := remoteauth.New(wsClient, restClient)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't create Discord remoteauth client: %w", err)
+		return nil, userVisibleLoginError(ctx, err)
 	}
 
 	dl.qrChan = make(chan string)
@@ -103,13 +103,13 @@ func (dl *DiscordRemoteAuthLogin) StartWithParams(ctx context.Context, params br
 	log.Info().Msg("Starting the QR code login process")
 	err = client.Dial(ctx, dl.qrChan, dl.doneChan)
 	if err != nil {
-		log.Err(err).Msg("Couldn't connect to Discord remoteauth websocket")
+		log.Error().Msg("Couldn't connect to Discord remoteauth websocket")
 		close(dl.qrChan)
 		close(dl.doneChan)
 		if isClientHTTPError(err) {
 			return nil, userVisibleLoginError(ctx, err)
 		}
-		return nil, bridgev2.RespError(mautrix.MUnknown.WithMessage("Failed to connect to Discord for QR login")).WithInternalError(err)
+		return nil, bridgev2.RespError(mautrix.MUnknown.WithMessage("Failed to connect to Discord for QR login"))
 	}
 	dl.remoteAuthClient = client
 
@@ -130,7 +130,7 @@ func (dl *DiscordRemoteAuthLogin) StartWithParams(ctx context.Context, params br
 		}, nil
 	case <-dl.doneChan:
 		_, err = dl.remoteAuthClient.Result()
-		log.Err(err).Msg("Discord remoteauth ended before QR code was ready")
+		log.Error().Msg("Discord remoteauth ended before QR code was ready")
 		return nil, bridgev2.RespError(mautrix.MUnknown.WithMessage("Failed to connect to Discord for QR login"))
 	case <-ctx.Done():
 		log.Debug().Msg("Cancelled while waiting for QR code")
@@ -154,7 +154,7 @@ func (dl *DiscordRemoteAuthLogin) Wait(ctx context.Context) (*bridgev2.LoginStep
 			log.Debug().Msg("Discord remoteauth was cancelled on the phone")
 			return nil, ErrQRLoginCancelled
 		} else if err != nil {
-			log.Err(err).Msg("Discord remoteauth failed")
+			log.Error().Msg("Discord remoteauth failed")
 			return dl.stepForError(ctx, err)
 		}
 		user, err := dl.remoteAuthClient.RedeemTicket(discordgo.WithContext(ctx))
@@ -162,7 +162,7 @@ func (dl *DiscordRemoteAuthLogin) Wait(ctx context.Context) (*bridgev2.LoginStep
 			log.Warn().Msg("Discord remoteauth ended without a token")
 			return nil, ErrQRLoginEnded
 		} else if err != nil {
-			log.Err(err).Msg("Failed to redeem Discord remoteauth ticket")
+			log.Error().Msg("Failed to redeem Discord remoteauth ticket")
 			return dl.stepForError(ctx, err)
 		}
 		log.Debug().Msg("Discord remoteauth succeeded")
@@ -204,7 +204,7 @@ func (dl *DiscordRemoteAuthLogin) stepForError(ctx context.Context, err error) (
 func (dl *DiscordRemoteAuthLogin) finalizeSuccessfulLogin(ctx context.Context, user remoteauth.User) (*bridgev2.LoginStep, error) {
 	ul, err := dl.FinalizeCreatingLogin(ctx, user.Token)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't log in via remoteauth: %w", err)
+		return nil, err
 	}
 
 	return &bridgev2.LoginStep{

@@ -72,8 +72,8 @@ func isClientHTTPError(err error) bool {
 
 func userVisibleLoginError(ctx context.Context, err error) error {
 	if isClientHTTPError(err) {
-		zerolog.Ctx(ctx).Err(err).Msg("Discord login request failed on the client")
-		return ErrClientHTTPFailed.WithInternalError(err)
+		zerolog.Ctx(ctx).Error().Msg("Discord login request failed on the client")
+		return ErrClientHTTPFailed
 	}
 
 	var httpErr discordauth.HTTPError
@@ -87,7 +87,7 @@ func userVisibleLoginError(ctx context.Context, err error) error {
 		return userVisibleRESTError(ctx, err)
 	}
 
-	zerolog.Ctx(ctx).Err(apiErr).
+	zerolog.Ctx(ctx).Error().
 		Int("discord_error_code", int(apiErr.Code)).
 		Msg("Propagating Discord error to user")
 
@@ -100,12 +100,8 @@ func userVisibleLoginError(ctx context.Context, err error) error {
 		}
 	}
 
-	// Directly surface the root error message, falling back to the debug
-	// representation.
-	msg := apiErr.Message
-	if msg == "" {
-		msg = apiErr.Error()
-	}
+	// Provider text and nested fields may echo authentication input.
+	msg := "Discord rejected the sign-in request. Check the account in the official app before retrying."
 
 	kind := discordAPIErrorKind(apiErr.Code)
 	if apiErr.IsUserInputError() {
@@ -137,10 +133,10 @@ func discordAPIErrorKind(code discordauth.ErrCode) loginErrorKind {
 func userVisibleRESTError(ctx context.Context, err error) error {
 	var restErr *discordgo.RESTError
 	if !errors.As(err, &restErr) || restErr.Response == nil {
-		return err
+		return genericLoginFailure()
 	}
 
-	logEvt := zerolog.Ctx(ctx).Err(err).Int("http_status", restErr.Response.StatusCode)
+	logEvt := zerolog.Ctx(ctx).Error().Int("http_status", restErr.Response.StatusCode)
 	if restErr.Message != nil {
 		logEvt = logEvt.Int("discord_error_code", restErr.Message.Code)
 	}
@@ -170,16 +166,20 @@ func userVisibleRESTError(ctx context.Context, err error) error {
 		}
 	}
 
-	// Discord's own message is written for end users, so prefer it when present.
+	// Retain only numeric provider classification; never echo its message/body.
 	if restErr.Message != nil && restErr.Message.Message != "" {
 		return bridgev2.RespError{
 			ErrCode:    fmt.Sprintf("FI.MAU.DISCORD.API_%d", restErr.Message.Code),
-			Err:        restErr.Message.Message,
+			Err:        "Discord rejected the sign-in request. Check the account in the official app before retrying.",
 			StatusCode: http.StatusBadRequest,
 			ExtraData:  map[string]any{"com.beeper.login_error_kind": discordAPIErrorKind(discordauth.ErrCode(restErr.Message.Code))},
 		}
 	}
-	return err
+	return genericLoginFailure()
+}
+
+func genericLoginFailure() error {
+	return bridgev2.RespError(mautrix.MUnknown.WithMessage("Discord sign-in failed. Check the account and connection in the official app before retrying."))
 }
 
 const LoginFlowIDMachine = "machine"
@@ -547,19 +547,19 @@ func captchaExtractionJS(cap *discordauth.Captcha) (string, error) {
 }
 
 func captchaStep(ctx context.Context, cap *discordauth.Captcha) (*bridgev2.LoginStep, error) {
-	log := cap.LogContext(zerolog.Ctx(ctx).With()).Logger()
+	log := zerolog.Ctx(ctx)
 
 	log.Info().Msg("Encountered CAPTCHA challenge")
 
 	if cap.Service != discordauth.CaptchaServiceHCaptcha {
-		return nil, withLoginErrorKind(bridgev2.RespError(mautrix.MUnknown.WithMessage("Discord requested a %s CAPTCHA, which isn't supported yet", cap.Service)), loginErrorKindUnsupported)
+		return nil, withLoginErrorKind(bridgev2.RespError(mautrix.MUnknown.WithMessage("Discord requested an unsupported CAPTCHA. Continue in the official app.")), loginErrorKindUnsupported)
 	}
 
 	extractJS, err := captchaExtractionJS(cap)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute captcha extraction JS: %w", err)
 	}
-	log.Debug().Str("captcha_js", extractJS).Msg("Computed CAPTCHA solution extraction JS")
+	log.Debug().Msg("Prepared manual CAPTCHA step")
 
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeCookies,
@@ -601,8 +601,8 @@ func (d *DiscordMachineLogin) prepareMachine(ctx context.Context) error {
 		if isClientHTTPError(err) {
 			return userVisibleLoginError(ctx, err)
 		}
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to prepare Discord login")
-		return bridgev2.RespError(mautrix.MUnknown.WithMessage("Failed to prepare Discord login")).WithInternalError(err)
+		zerolog.Ctx(ctx).Error().Msg("Failed to prepare Discord login")
+		return genericLoginFailure()
 	}
 
 	if _, _, err = machine.Advance(ctx, nil); err != nil {

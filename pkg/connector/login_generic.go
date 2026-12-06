@@ -55,14 +55,14 @@ func (dl *DiscordGenericLogin) FinalizeCreatingLogin(ctx context.Context, token 
 	log.Info().Msg("Creating initial session with provided token")
 	session, err := NewDiscordSession(ctx, dl.connector.Bridge.GetHTTPClientSettings(), token)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't create discord session: %w", err)
+		return nil, userVisibleLoginError(ctx, err)
 	}
 	dl.Session = session
 
 	// Proxy the @me call so the IP presented to Discord is consistent.
 	if dl.connector.proxyConfigured() {
 		if err := dl.connector.applyProxyToSession(ctx, session, "login"); err != nil {
-			return nil, fmt.Errorf("couldn't resolve proxy for login: %w", err)
+			return nil, userVisibleLoginError(ctx, err)
 		}
 	}
 
@@ -98,7 +98,7 @@ func (dl *DiscordGenericLogin) FinalizeCreatingLogin(ctx context.Context, token 
 	})
 	if err != nil {
 		dl.Cancel()
-		return nil, fmt.Errorf("couldn't create login during finalization: %w", err)
+		return nil, userVisibleLoginError(ctx, err)
 	}
 
 	(ul.Client.(*DiscordClient)).Connect(ctx)
@@ -115,7 +115,7 @@ func (dl *DiscordGenericLogin) Cancel() {
 		dl.User.Log.Debug().Msg("Login cancelled, closing session")
 		err := dl.Session.Close()
 		if err != nil {
-			dl.User.Log.Err(err).Msg("Couldn't close Discord session in response to login cancellation")
+			dl.User.Log.Error().Msg("Couldn't close Discord session in response to login cancellation")
 		}
 	}
 }
