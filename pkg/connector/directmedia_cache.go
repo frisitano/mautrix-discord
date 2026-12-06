@@ -17,6 +17,8 @@
 package connector
 
 import (
+	"container/list"
+	"strconv"
 	"sync"
 	"time"
 
@@ -24,10 +26,13 @@ import (
 )
 
 const attachmentCacheLife = 5 * time.Minute
+const maxAttachmentCacheEntries = 1024
+const maxAttachmentCacheURLBytes = 8192
 
 type attachmentCacheEntry struct {
-	Expiry time.Time
-	URL    string
+	Expiry  time.Time
+	URL     string
+	element *list.Element
 }
 
 func (ce *attachmentCacheEntry) IsExpired() bool {
@@ -39,9 +44,11 @@ func (ce *attachmentCacheEntry) IsExpired() bool {
 type attachmentCache struct {
 	sync.RWMutex
 	cache map[discordid.MediaInfoV1]attachmentCacheEntry
+	order list.List
 }
 
-// TODO(skip): The cache grows in an unbounded fashion.
+// Both cardinality and per-entry input size are bounded. URL caching is transient;
+// it is not a persistent media library.
 
 func NewAttachmentCache() *attachmentCache {
 	return &attachmentCache{
@@ -60,17 +67,27 @@ func (ac *attachmentCache) Get(key discordid.MediaInfoV1) (*attachmentCacheEntry
 
 	if cached.IsExpired() {
 		delete(ac.cache, key)
+		ac.order.Remove(cached.element)
 		return nil, false
 	}
 
+	ac.order.MoveToFront(cached.element)
 	return &cached, true
 }
 
 func (ac *attachmentCache) Insert(info *discordid.MediaInfo, url string) {
-	if url == "" {
+	if info == nil || info.Type != discordid.DirectMediaTypeV1 || url == "" || len(url) > maxAttachmentCacheURLBytes {
 		return
 	}
 
+	for _, value := range []string{string(info.UserLoginID), info.ChannelID, info.MessageID, info.AttachmentID} {
+		if len(value) == 0 || len(value) > 20 {
+			return
+		}
+		if id, err := strconv.ParseUint(value, 10, 64); err != nil || id == 0 {
+			return
+		}
+	}
 	expiry := normalizeAttachmentExpiry(parseAttachmentExpiryFromURL(url))
 
 	ac.Lock()
@@ -83,9 +100,22 @@ func (ac *attachmentCache) Insert(info *discordid.MediaInfo, url string) {
 	}
 
 	if expiry.IsZero() || entry.IsExpired() {
-		delete(ac.cache, key)
+		if previous, ok := ac.cache[key]; ok {
+			ac.order.Remove(previous.element)
+			delete(ac.cache, key)
+		}
 		return
 	}
-
+	if previous, ok := ac.cache[key]; ok {
+		entry.element = previous.element
+		ac.order.MoveToFront(entry.element)
+	} else {
+		if len(ac.cache) >= maxAttachmentCacheEntries {
+			oldest := ac.order.Back()
+			delete(ac.cache, oldest.Value.(discordid.MediaInfoV1))
+			ac.order.Remove(oldest)
+		}
+		entry.element = ac.order.PushFront(key)
+	}
 	ac.cache[key] = entry
 }

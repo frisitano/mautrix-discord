@@ -26,7 +26,9 @@ the standard bridge executable is not part of this prototype validation.
 ## Work in progress
 
 - Embed the factory as an explicitly enabled network; keep it out of defaults.
-- Bound attachment URL caching and preserve partial native ACK mention counts.
+- Implemented: transient1024-entry LRU URL cache,8192-byte URL bound and numeric identity bounds; account-bearing cache keys retained.
+- Implemented: partial native ACK preserves absent/null mention counts, accepts explicit zero and publishes a copied state. Unexpected ACK response token contents are no longer logged.
+- The upstream fixed-date expiry test had expired by the inspection date; deterministic injected-time coverage preserves the production expired-URL rejection.
 - Prove normal-message and thread routing, original targets and account isolation.
 - Validate login cancellation/redaction and lifecycle behavior without credentials.
 - Run fake native/bridge/store/client/UI paths and review the exact final branch.

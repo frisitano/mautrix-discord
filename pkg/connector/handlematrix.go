@@ -648,9 +648,8 @@ func (d *DiscordClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridge
 	if err != nil {
 		log.Err(err).Msg("Failed to send read receipt to Discord")
 		return err
-	} else if resp.Token != nil {
+	} else if resp != nil && resp.Token != nil {
 		log.Debug().
-			Str("unexpected_resp_token", *resp.Token).
 			Msg("Marked message as read on Discord (and got unexpected non-nil token)")
 	} else {
 		log.Debug().Msg("Marked message as read on Discord")

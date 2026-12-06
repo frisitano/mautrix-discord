@@ -226,13 +226,16 @@ func (d *DiscordConnector) refreshAttachmentURL(
 }
 
 func parseAttachmentExpiryParam(ex string) time.Time {
+	return parseAttachmentExpiryParamAt(ex, time.Now())
+}
+
+func parseAttachmentExpiryParamAt(ex string, now time.Time) time.Time {
 	tsBytes, err := hex.DecodeString(ex)
 	if err != nil || len(tsBytes) != 4 {
 		return time.Time{}
 	}
 
 	parsedTS := int64(binary.BigEndian.Uint32(tsBytes))
-	now := time.Now()
 	expiry := time.Unix(parsedTS, 0)
 	if expiry.Before(now) || expiry.After(now.Add(365*24*time.Hour)) {
 		// Looks to be invalid.

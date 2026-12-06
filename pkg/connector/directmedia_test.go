@@ -11,7 +11,7 @@ func TestParseAttachmentExpiryParam(t *testing.T) {
 		t.Fatalf("failed to load test timezone: %v", err)
 	}
 
-	expiry := parseAttachmentExpiryParam("69be6214").In(losAngeles)
+	expiry := parseAttachmentExpiryParamAt("69be6214", time.Date(2026, 3, 20, 0, 0, 0, 0, time.UTC)).In(losAngeles)
 	got := expiry.String()
 	want := "2026-03-21 02:17:08 -0700 PDT"
 

@@ -872,19 +872,32 @@ func (d *DiscordClient) handlePresenceUpdate(ctx context.Context, evt *discordgo
 }
 
 func (d *DiscordClient) handleMessageAck(ctx context.Context, ack *discordgo.MessageAck, bridged bool, route *router.Route) {
+	if ack == nil || ack.ChannelID == "" {
+		return
+	}
 	d.readStatesLock.Lock()
 	zerolog.Ctx(ctx).Trace().
 		Str("channel_id", ack.ChannelID).
 		Str("message_id", ack.MessageID).
 		Msg("Updating state with MESSAGE_ACK")
 
-	// TODO: mention_count can appear in MESSAGE_ACK payloads. Update it if it's
-	// present and not `null`. This needs discordgo changes. (There's even more
-	// missing fields than this.)
-	d.readStates[ack.ChannelID] = &discordgo.ReadState{
-		ID:            ack.ChannelID,
-		LastMessageID: discordgo.StringOrInt(ack.MessageID),
+	// MESSAGE_ACK is partial: missing/null mention_count does not mean zero.
+	// Copy before publication so readers holding an older state see a stable value.
+	next := discordgo.ReadState{ID: ack.ChannelID}
+	if previous := d.readStates[ack.ChannelID]; previous != nil {
+		next = *previous
 	}
+	if ack.MessageID != "" {
+		next.LastMessageID = discordgo.StringOrInt(ack.MessageID)
+	}
+	if ack.MentionCount != nil && *ack.MentionCount >= 0 {
+		next.MentionCount = *ack.MentionCount
+	}
+	if d.readStates == nil {
+		d.readStates = make(map[string]*discordgo.ReadState)
+	}
+	d.readStates[ack.ChannelID] = &next
+
 	d.readStatesLock.Unlock()
 
 	if bridged && ack.Manual {
