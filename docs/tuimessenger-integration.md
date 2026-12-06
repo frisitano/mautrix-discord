@@ -11,8 +11,8 @@ The integration branch targets Go1.26.11, mautrix0.33.0 and go-util0.11.1,
 matching the embedded application's existing connectors. It does not require
 experimental JSON or an automatic toolchain download. English login text is
 converted at source to the older string API; localization-key/autofill metadata
-and separately-labelled select options are unavailable in that SDK. MFA wire
-values remain the supported raw sms/totp/backup options. Error classifications
+and separately-labelled select options are unavailable in that SDK. MFA choices use the supported English select strings, mapped to the native
+sms/totp/backup authenticator types. Error classifications
 remain in `com.beeper.login_error_kind` response JSON using the SDK's existing
 extra-data support. Static HTTP/proxy settings remain owned by the existing
 Matrix connector; the newer framework's dynamic proxy-discovery API is not

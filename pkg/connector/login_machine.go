@@ -469,7 +469,7 @@ func mfaCodeStep(authType discordauth.AuthenticatorType) (*bridgev2.LoginStep, e
 			inputFieldID: InputDataFieldIDMFASMSCode,
 		}), nil
 	default:
-		return nil, fmt.Errorf("unknown mfa authenticator type %q", authType)
+		return nil, fmt.Errorf("unsupported MFA authenticator type")
 	}
 }
 
@@ -757,7 +757,7 @@ func mfaOptionToAuthenticator(selected string) (discordauth.AuthenticatorType, e
 	case mfaSms:
 		return discordauth.AuthenticatorSMS, nil
 	default:
-		return "", fmt.Errorf("unknown mfa method %q", selected)
+		return "", fmt.Errorf("unknown MFA method; select one of the offered methods")
 	}
 }
 

@@ -102,3 +102,20 @@ func TestLoginErrorsNeverEchoProviderSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestMFAInputDoesNotEchoUnknownSecrets(t *testing.T) {
+	const secret = "SYNTHETIC-MFA-SENTINEL"
+	_, err := mfaOptionToAuthenticator(secret)
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatal("unknown MFA method echoed input")
+	}
+	_, err = mfaCodeStep(discordauth.AuthenticatorType(secret))
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatal("unknown MFA authenticator echoed input")
+	}
+	for _, method := range []string{string(mfaSms), string(mfaTotp), string(mfaBackup)} {
+		if _, err = mfaOptionToAuthenticator(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
