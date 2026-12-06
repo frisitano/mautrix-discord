@@ -34,17 +34,17 @@ import (
 const LoginFlowIDRemoteAuth = "qr"
 
 var ErrQRLoginCancelled = bridgev2.RespError{
-	ErrCode:        "FI.MAU.DISCORD.QR_LOGIN_CANCELLED",
-	Err:            "The login was cancelled in the Discord app. Scan a new QR code to try again.",
-	StatusCode:     http.StatusBadRequest,
-	LoginErrorKind: mautrix.LoginErrorKindAbandoned,
+	ErrCode:    "FI.MAU.DISCORD.QR_LOGIN_CANCELLED",
+	Err:        "The login was cancelled in the Discord app. Scan a new QR code to try again.",
+	StatusCode: http.StatusBadRequest,
+	ExtraData:  map[string]any{"com.beeper.login_error_kind": loginErrorKindAbandoned},
 }
 
 var ErrQRLoginEnded = bridgev2.RespError{
-	ErrCode:        "FI.MAU.DISCORD.QR_LOGIN_ENDED",
-	Err:            "Discord ended the QR login before it was approved. Scan a new QR code to try again.",
-	StatusCode:     http.StatusBadRequest,
-	LoginErrorKind: mautrix.LoginErrorKindAbandoned,
+	ErrCode:    "FI.MAU.DISCORD.QR_LOGIN_ENDED",
+	Err:        "Discord ended the QR login before it was approved. Scan a new QR code to try again.",
+	StatusCode: http.StatusBadRequest,
+	ExtraData:  map[string]any{"com.beeper.login_error_kind": loginErrorKindAbandoned},
 }
 
 type DiscordRemoteAuthLogin struct {
@@ -122,7 +122,7 @@ func (dl *DiscordRemoteAuthLogin) StartWithParams(ctx context.Context, params br
 		return &bridgev2.LoginStep{
 			Type:         bridgev2.LoginStepTypeDisplayAndWait,
 			StepID:       "fi.mau.discord.qr",
-			Instructions: msgStepQRInstructions.Message(),
+			Instructions: msgStepQRInstructions,
 			DisplayAndWaitParams: &bridgev2.LoginDisplayAndWaitParams{
 				Type: bridgev2.LoginDisplayTypeQR,
 				Data: qrCode,

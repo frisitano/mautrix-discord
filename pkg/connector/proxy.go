@@ -31,7 +31,8 @@ import (
 
 // proxyConfigured reports whether any proxy (static or dynamic) is configured.
 func (d *DiscordConnector) proxyConfigured() bool {
-	return d.Bridge.Config.Proxy.IsConfigured()
+	settings := d.Bridge.GetHTTPClientSettings()
+	return settings.ProxyAddress != "" || settings.HTTPProxy != nil
 }
 
 func (d *DiscordConnector) SupportsProxy() {}
@@ -48,16 +49,9 @@ func (d *DiscordConnector) resolveHTTPClientSettings(
 	ctx context.Context,
 	reason string,
 ) (exhttp.ClientSettings, error) {
-	proxyURL, err := d.Bridge.GetProxy(ctx, reason)
-	if err != nil {
-		return exhttp.ClientSettings{}, fmt.Errorf("failed to get proxy: %w", err)
-	}
-
-	settings, err := d.Bridge.GetHTTPClientSettings().WithProxy(proxyURL)
-	if err != nil {
-		return exhttp.ClientSettings{}, fmt.Errorf("failed to apply proxy %q: %w", proxyURL, err)
-	}
-
+	// v0.33 supplies static HTTP/proxy settings through the Matrix connector.
+	// Dynamic proxy discovery is not part of that framework API.
+	settings := d.Bridge.GetHTTPClientSettings()
 	return settings, nil
 }
 

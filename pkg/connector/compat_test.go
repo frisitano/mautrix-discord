@@ -1,0 +1,76 @@
+package connector
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/exhttp"
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/bridgev2"
+)
+
+func TestEmbeddedLoginCompatibility(t *testing.T) {
+	d := &DiscordConnector{}
+	for _, flow := range d.GetLoginFlows() {
+		if flow.Name == "" || flow.Description == "" {
+			t.Fatalf("empty flow: %+v", flow)
+		}
+		// Constructing a flow is safe before credentials and must not prepare a
+		// browser, HTTP request or gateway session (the machine flow is deferred).
+		login, err := d.CreateLogin(context.Background(), &bridgev2.User{Log: zerolog.Nop()}, flow.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		login.Cancel()
+	}
+	step := initialCredsStep("")
+	if len(step.UserInputParams.Fields) != 2 || step.UserInputParams.Fields[1].Type != bridgev2.LoginInputFieldTypePassword {
+		t.Fatal("lost secret password field")
+	}
+	verify := emailVerificationStep(false)
+	if !reflect.DeepEqual(verify.UserInputParams.Fields[0].Options, []string{msgFieldEmailVerificationOptVerified}) {
+		t.Fatal("changed email-verification wire choice")
+	}
+}
+
+func TestEmbeddedLoginErrorKindSurvivesOldSDK(t *testing.T) {
+	original := bridgev2.RespError{ErrCode: "TEST", Err: "synthetic", StatusCode: http.StatusBadRequest, ExtraData: map[string]any{"keep": true}}
+	modified := withLoginErrorKind(original, loginErrorKindRemoteLimit)
+	if _, exists := original.ExtraData["com.beeper.login_error_kind"]; exists {
+		t.Fatal("mutated shared error")
+	}
+	data, err := json.Marshal(mautrix.RespError(modified))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"com.beeper.login_error_kind":"remote_limit"`) || !strings.Contains(string(data), `"keep":true`) {
+		t.Fatalf("lost classification: %s", data)
+	}
+}
+
+type settingsOnlyMatrix struct {
+	bridgev2.MatrixConnector
+	settings exhttp.ClientSettings
+}
+
+func (m settingsOnlyMatrix) GetHTTPClientSettings() exhttp.ClientSettings { return m.settings }
+
+func TestEmbeddedProxyUsesExistingHTTPSettings(t *testing.T) {
+	settings, err := exhttp.SensibleClientSettings.WithProxy("http://127.0.0.1:9999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &DiscordConnector{Bridge: &bridgev2.Bridge{Matrix: settingsOnlyMatrix{settings: settings}}}
+	if !d.proxyConfigured() {
+		t.Fatal("lost configured static proxy")
+	}
+	got, err := d.resolveHTTPClientSettings(context.Background(), "synthetic")
+	if err != nil || got.ProxyAddress != settings.ProxyAddress {
+		t.Fatal("changed proxy routing")
+	}
+}

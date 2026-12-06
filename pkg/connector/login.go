@@ -29,23 +29,23 @@ func (d *DiscordConnector) GetLoginFlows() []bridgev2.LoginFlow {
 	return []bridgev2.LoginFlow{
 		{
 			ID:          LoginFlowIDBrowser,
-			Name:        msgFlowBrowserName.Message(),
-			Description: msgFlowBrowserDescription.Message(),
+			Name:        msgFlowBrowserName,
+			Description: msgFlowBrowserDescription,
 		},
 		{
 			ID:          LoginFlowIDRemoteAuth,
-			Name:        msgFlowQRName.Message(),
-			Description: msgFlowQRDescription.Message(),
+			Name:        msgFlowQRName,
+			Description: msgFlowQRDescription,
 		},
 		{
 			ID:          LoginFlowIDToken,
-			Name:        msgFlowTokenName.Message(),
-			Description: msgFlowTokenDescription.Message(),
+			Name:        msgFlowTokenName,
+			Description: msgFlowTokenDescription,
 		},
 		{
 			ID:          LoginFlowIDMachine,
-			Name:        msgFlowMachineName.Message(),
-			Description: msgFlowMachineDescription.Message(),
+			Name:        msgFlowMachineName,
+			Description: msgFlowMachineDescription,
 		},
 	}
 }

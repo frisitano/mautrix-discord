@@ -29,7 +29,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exhttp"
-	"go.mau.fi/util/l10n"
 	"golang.org/x/net/publicsuffix"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
@@ -39,10 +38,10 @@ import (
 )
 
 var ErrMissingLoginInput = bridgev2.RespError{
-	ErrCode:        "FI.MAU.DISCORD.MISSING_LOGIN_INPUT",
-	Err:            "Missing required login input",
-	StatusCode:     http.StatusBadRequest,
-	LoginErrorKind: mautrix.LoginErrorKindUserInput,
+	ErrCode:    "FI.MAU.DISCORD.MISSING_LOGIN_INPUT",
+	Err:        "Missing required login input",
+	StatusCode: http.StatusBadRequest,
+	ExtraData:  map[string]any{"com.beeper.login_error_kind": loginErrorKindUserInput},
 }
 
 func newClientHTTPClient(rt bridgev2.FingerprintingRoundTripper) (*http.Client, error) {
@@ -55,10 +54,10 @@ func newClientHTTPClient(rt bridgev2.FingerprintingRoundTripper) (*http.Client, 
 }
 
 var ErrAccountSuspended = bridgev2.RespError{
-	ErrCode:        "FI.MAU.DISCORD.ACCOUNT_SUSPENDED",
-	Err:            "Discord has suspended this account. Check the account in the Discord app, then try again.",
-	StatusCode:     http.StatusForbidden,
-	LoginErrorKind: mautrix.LoginErrorKindUserAccount,
+	ErrCode:    "FI.MAU.DISCORD.ACCOUNT_SUSPENDED",
+	Err:        "Discord has suspended this account. Check the account in the Discord app, then try again.",
+	StatusCode: http.StatusForbidden,
+	ExtraData:  map[string]any{"com.beeper.login_error_kind": loginErrorKindUserAccount},
 }
 
 var ErrClientHTTPFailed = bridgev2.RespError{
@@ -94,10 +93,10 @@ func userVisibleLoginError(ctx context.Context, err error) error {
 
 	if apiErr.AnyFieldHasError(discordauth.AccountCompromisedResetPassword) {
 		return bridgev2.RespError{
-			ErrCode:        "FI.MAU.DISCORD.ACCOUNT_COMPROMISED",
-			Err:            "Discord has flagged this account as compromised and requires a password reset. Reset your password on Discord, then try logging in again.",
-			StatusCode:     http.StatusForbidden,
-			LoginErrorKind: mautrix.LoginErrorKindUserAccount,
+			ErrCode:    "FI.MAU.DISCORD.ACCOUNT_COMPROMISED",
+			Err:        "Discord has flagged this account as compromised and requires a password reset. Reset your password on Discord, then try logging in again.",
+			StatusCode: http.StatusForbidden,
+			ExtraData:  map[string]any{"com.beeper.login_error_kind": loginErrorKindUserAccount},
 		}
 	}
 
@@ -110,24 +109,24 @@ func userVisibleLoginError(ctx context.Context, err error) error {
 
 	kind := discordAPIErrorKind(apiErr.Code)
 	if apiErr.IsUserInputError() {
-		kind = mautrix.LoginErrorKindUserInput
+		kind = loginErrorKindUserInput
 	}
 	return bridgev2.RespError{
-		ErrCode:        fmt.Sprintf("FI.MAU.DISCORD.API_%d", apiErr.Code),
-		Err:            msg,
-		StatusCode:     http.StatusBadRequest,
-		LoginErrorKind: kind,
+		ErrCode:    fmt.Sprintf("FI.MAU.DISCORD.API_%d", apiErr.Code),
+		Err:        msg,
+		StatusCode: http.StatusBadRequest,
+		ExtraData:  map[string]any{"com.beeper.login_error_kind": kind},
 	}
 }
 
-func discordAPIErrorKind(code discordauth.ErrCode) mautrix.LoginErrorKind {
+func discordAPIErrorKind(code discordauth.ErrCode) loginErrorKind {
 	switch code {
 	case discordauth.AccountScheduledForDeletion, discordauth.AccountDisabled, discordauth.AccountVerificationNeeded:
-		return mautrix.LoginErrorKindUserAccount
+		return loginErrorKindUserAccount
 	case discordauth.RateLimited, discordauth.RateLimitedResource, discordauth.CloudflareBlocked:
-		return mautrix.LoginErrorKindRemoteLimit
+		return loginErrorKindRemoteLimit
 	case discordauth.InvalidAuthenticationToken, discordauth.InvalidVerificationCode, discordauth.MFAInvalidCode:
-		return mautrix.LoginErrorKindUserInput
+		return loginErrorKindUserInput
 	default:
 		return ""
 	}
@@ -150,34 +149,34 @@ func userVisibleRESTError(ctx context.Context, err error) error {
 	switch restErr.Response.StatusCode {
 	case http.StatusUnauthorized:
 		return bridgev2.RespError{
-			ErrCode:        "FI.MAU.DISCORD.INVALID_TOKEN",
-			Err:            "Discord rejected that token. Please log in again to get a fresh one.",
-			StatusCode:     http.StatusUnauthorized,
-			LoginErrorKind: mautrix.LoginErrorKindUserInput,
+			ErrCode:    "FI.MAU.DISCORD.INVALID_TOKEN",
+			Err:        "Discord rejected that token. Please log in again to get a fresh one.",
+			StatusCode: http.StatusUnauthorized,
+			ExtraData:  map[string]any{"com.beeper.login_error_kind": loginErrorKindUserInput},
 		}
 	case http.StatusForbidden:
 		return bridgev2.RespError{
-			ErrCode:        "FI.MAU.DISCORD.FORBIDDEN",
-			Err:            "Discord refused access to this account. Check the account on Discord, then try again.",
-			StatusCode:     http.StatusForbidden,
-			LoginErrorKind: mautrix.LoginErrorKindUserAccount,
+			ErrCode:    "FI.MAU.DISCORD.FORBIDDEN",
+			Err:        "Discord refused access to this account. Check the account on Discord, then try again.",
+			StatusCode: http.StatusForbidden,
+			ExtraData:  map[string]any{"com.beeper.login_error_kind": loginErrorKindUserAccount},
 		}
 	case http.StatusTooManyRequests:
 		return bridgev2.RespError{
-			ErrCode:        "FI.MAU.DISCORD.RATE_LIMITED",
-			Err:            "Discord is rate limiting the sign-in. Please wait a few minutes and try again.",
-			StatusCode:     http.StatusBadRequest,
-			LoginErrorKind: mautrix.LoginErrorKindRemoteLimit,
+			ErrCode:    "FI.MAU.DISCORD.RATE_LIMITED",
+			Err:        "Discord is rate limiting the sign-in. Please wait a few minutes and try again.",
+			StatusCode: http.StatusBadRequest,
+			ExtraData:  map[string]any{"com.beeper.login_error_kind": loginErrorKindRemoteLimit},
 		}
 	}
 
 	// Discord's own message is written for end users, so prefer it when present.
 	if restErr.Message != nil && restErr.Message.Message != "" {
 		return bridgev2.RespError{
-			ErrCode:        fmt.Sprintf("FI.MAU.DISCORD.API_%d", restErr.Message.Code),
-			Err:            restErr.Message.Message,
-			StatusCode:     http.StatusBadRequest,
-			LoginErrorKind: discordAPIErrorKind(discordauth.ErrCode(restErr.Message.Code)),
+			ErrCode:    fmt.Sprintf("FI.MAU.DISCORD.API_%d", restErr.Message.Code),
+			Err:        restErr.Message.Message,
+			StatusCode: http.StatusBadRequest,
+			ExtraData:  map[string]any{"com.beeper.login_error_kind": discordAPIErrorKind(discordauth.ErrCode(restErr.Message.Code))},
 		}
 	}
 	return err
@@ -293,7 +292,7 @@ func (d *DiscordMachineLogin) Cancel() {
 
 // initialCredsStep returns the very first login step needed to kick off the
 // authentication flow (email or phone number and password).
-func initialCredsStep(instructions l10n.Message) *bridgev2.LoginStep {
+func initialCredsStep(instructions string) *bridgev2.LoginStep {
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeUserInput,
 		StepID:       LoginStepIDMachineInitialCreds,
@@ -301,16 +300,14 @@ func initialCredsStep(instructions l10n.Message) *bridgev2.LoginStep {
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{
 				{
-					Type:           bridgev2.LoginInputFieldTypeUsername,
-					ID:             InputDataFieldIDUsernameOrPhone,
-					Name:           msgFieldUsernameOrPhoneName.Message(),
-					AutofillDomain: "discord.com",
+					Type: bridgev2.LoginInputFieldTypeUsername,
+					ID:   InputDataFieldIDUsernameOrPhone,
+					Name: msgFieldUsernameOrPhoneName,
 				},
 				{
-					Type:           bridgev2.LoginInputFieldTypePassword,
-					ID:             InputDataFieldIDPassword,
-					Name:           msgFieldPasswordName.Message(),
-					AutofillDomain: "discord.com",
+					Type: bridgev2.LoginInputFieldTypePassword,
+					ID:   InputDataFieldIDPassword,
+					Name: msgFieldPasswordName,
 				},
 			},
 		},
@@ -321,9 +318,9 @@ func emailVerificationStep(retrying bool) *bridgev2.LoginStep {
 	// Forcing a dummy input like this isn't ideal by any means, but
 	// chat-command login and Beeper iOS cannot handle a user_input step with
 	// no inputs.
-	instructions := msgStepEmailVerificationInstructions.Message()
+	instructions := msgStepEmailVerificationInstructions
 	if retrying {
-		instructions = msgStepEmailVerificationRetryInstructions.Message()
+		instructions = msgStepEmailVerificationRetryInstructions
 	}
 
 	return &bridgev2.LoginStep{
@@ -333,12 +330,10 @@ func emailVerificationStep(retrying bool) *bridgev2.LoginStep {
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{
 				{
-					Type: bridgev2.LoginInputFieldTypeSelect,
-					ID:   InputDataFieldIDEmailVerification,
-					Name: msgFieldEmailVerificationName.Message(),
-					Options: []bridgev2.LoginInputOption{
-						{Value: "I clicked Verify Login in the Discord email", Label: msgFieldEmailVerificationOptVerified.Message()},
-					},
+					Type:    bridgev2.LoginInputFieldTypeSelect,
+					ID:      InputDataFieldIDEmailVerification,
+					Name:    msgFieldEmailVerificationName,
+					Options: []string{msgFieldEmailVerificationOptVerified},
 				},
 			},
 		},
@@ -348,12 +343,12 @@ func emailVerificationStep(retrying bool) *bridgev2.LoginStep {
 type smsCodeStepOptions struct {
 	loginStepID  string
 	inputFieldID string
-	instructions l10n.Message // optional, defaults to [msgStepMFASMSInstructions]
+	instructions string // optional, defaults to [msgStepMFASMSInstructions]
 }
 
 func smsCodeStep(opts smsCodeStepOptions) *bridgev2.LoginStep {
-	if opts.instructions.IsZero() {
-		opts.instructions = msgStepMFASMSInstructions.Message()
+	if opts.instructions == "" {
+		opts.instructions = msgStepMFASMSInstructions
 	}
 
 	return &bridgev2.LoginStep{
@@ -363,9 +358,9 @@ func smsCodeStep(opts smsCodeStepOptions) *bridgev2.LoginStep {
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{
 				{
-					Description: msgFieldSMSCodeDescription.Message(),
+					Description: msgFieldSMSCodeDescription,
 					ID:          opts.inputFieldID,
-					Name:        msgFieldSMSCodeName.Message(),
+					Name:        msgFieldSMSCodeName,
 					// TODO enforce length
 					Pattern: `^(\d+)$`,
 					Type:    bridgev2.LoginInputFieldType2FACode,
@@ -391,28 +386,27 @@ func (d *DiscordMachineLogin) mfaMethodStep(ctx context.Context, prompt *discord
 		Logger()
 	log.Info().Msg("Entering MFA login flow")
 
-	mfaOptions := make([]bridgev2.LoginInputOption, 0, 3)
+	mfaOptions := make([]string, 0, 3)
 	if challenge.SMSEnabled {
-		mfaOptions = append(mfaOptions, bridgev2.LoginInputOption{Value: string(mfaSms), Label: msgFieldMFAMethodOptSMS.Message()})
+		mfaOptions = append(mfaOptions, string(mfaSms))
 	}
 	if challenge.TOTPEnabled {
-		mfaOptions = append(mfaOptions, bridgev2.LoginInputOption{Value: string(mfaTotp), Label: msgFieldMFAMethodOptTOTP.Message()})
+		mfaOptions = append(mfaOptions, string(mfaTotp))
 	}
 	if challenge.BackupCodesAccepted {
-		mfaOptions = append(mfaOptions, bridgev2.LoginInputOption{Value: string(mfaBackup), Label: msgFieldMFAMethodOptBackup.Message()})
+		mfaOptions = append(mfaOptions, string(mfaBackup))
 	}
 	if len(mfaOptions) == 0 {
 		zerolog.Ctx(ctx).Warn().Msg("Discord account has no MFA methods other than WebAuthn")
-		return nil, bridgev2.RespError(mautrix.MUnknown.WithMessage("This account only has security key two-factor authentication, which isn't supported yet.")).
-			WithLoginErrorKind(mautrix.LoginErrorKindUnsupported)
+		return nil, withLoginErrorKind(bridgev2.RespError(mautrix.MUnknown.WithMessage("This account only has security key two-factor authentication, which isn't supported yet.")), loginErrorKindUnsupported)
 	}
 
-	instructions := msgStepMFAMethodInstructions.Message()
+	instructions := msgStepMFAMethodInstructions
 	if prompt.Reason != "" {
 		if challenge.BackupCodesAccepted {
-			instructions = msgStepMFAMethodRetryBackupInstructions.Message()
+			instructions = msgStepMFAMethodRetryBackupInstructions
 		} else {
-			instructions = msgStepMFAMethodRetryInstructions.Message()
+			instructions = msgStepMFAMethodRetryInstructions
 		}
 	}
 
@@ -426,7 +420,7 @@ func (d *DiscordMachineLogin) mfaMethodStep(ctx context.Context, prompt *discord
 				{
 					Type:    bridgev2.LoginInputFieldTypeSelect,
 					ID:      InputDataFieldIDMFAMethod,
-					Name:    msgFieldMFAMethodName.Message(),
+					Name:    msgFieldMFAMethodName,
 					Options: mfaOptions,
 				},
 			},
@@ -440,14 +434,14 @@ func mfaCodeStep(authType discordauth.AuthenticatorType) (*bridgev2.LoginStep, e
 		return &bridgev2.LoginStep{
 			Type:         bridgev2.LoginStepTypeUserInput,
 			StepID:       LoginStepIDMachineMFABackup,
-			Instructions: msgStepMFABackupInstructions.Message(),
+			Instructions: msgStepMFABackupInstructions,
 			UserInputParams: &bridgev2.LoginUserInputParams{
 				Fields: []bridgev2.LoginInputDataField{
 					{
 						Type:        bridgev2.LoginInputFieldTypePassword,
 						ID:          InputDataFieldIDMFABackupCode,
-						Name:        msgFieldMFABackupCodeName.Message(),
-						Description: msgFieldMFABackupCodeDescription.Message(),
+						Name:        msgFieldMFABackupCodeName,
+						Description: msgFieldMFABackupCodeDescription,
 					},
 				},
 			},
@@ -456,13 +450,13 @@ func mfaCodeStep(authType discordauth.AuthenticatorType) (*bridgev2.LoginStep, e
 		return &bridgev2.LoginStep{
 			Type:         bridgev2.LoginStepTypeUserInput,
 			StepID:       LoginStepIDMachineMFATOTP,
-			Instructions: msgStepMFATOTPInstructions.Message(),
+			Instructions: msgStepMFATOTPInstructions,
 			UserInputParams: &bridgev2.LoginUserInputParams{
 				Fields: []bridgev2.LoginInputDataField{
 					{
 						Type: bridgev2.LoginInputFieldType2FACode,
 						ID:   InputDataFieldIDMFATOTPCode,
-						Name: msgFieldMFATOTPCodeName.Message(),
+						Name: msgFieldMFATOTPCodeName,
 						// TODO enforce length
 						Pattern: `^(\d+)$`,
 					},
@@ -558,8 +552,7 @@ func captchaStep(ctx context.Context, cap *discordauth.Captcha) (*bridgev2.Login
 	log.Info().Msg("Encountered CAPTCHA challenge")
 
 	if cap.Service != discordauth.CaptchaServiceHCaptcha {
-		return nil, bridgev2.RespError(mautrix.MUnknown.WithMessage("Discord requested a %s CAPTCHA, which isn't supported yet", cap.Service)).
-			WithLoginErrorKind(mautrix.LoginErrorKindUnsupported)
+		return nil, withLoginErrorKind(bridgev2.RespError(mautrix.MUnknown.WithMessage("Discord requested a %s CAPTCHA, which isn't supported yet", cap.Service)), loginErrorKindUnsupported)
 	}
 
 	extractJS, err := captchaExtractionJS(cap)
@@ -571,7 +564,7 @@ func captchaStep(ctx context.Context, cap *discordauth.Captcha) (*bridgev2.Login
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeCookies,
 		StepID:       LoginStepIDMachineCaptcha,
-		Instructions: msgStepCaptchaInstructions.Message(),
+		Instructions: msgStepCaptchaInstructions,
 		CookiesParams: &bridgev2.LoginCookiesParams{
 			URL:       captchaPageURL,
 			ExtractJS: extractJS,
@@ -594,7 +587,7 @@ func (d *DiscordMachineLogin) Start(ctx context.Context) (*bridgev2.LoginStep, e
 func (d *DiscordMachineLogin) StartWithParams(ctx context.Context, params bridgev2.LoginStartParams) (*bridgev2.LoginStep, error) {
 	zerolog.Ctx(ctx).Debug().Bool("client_http", params.HTTP != nil).Msg("Starting Discord machine login")
 	d.clientHTTP = params.HTTP
-	return initialCredsStep(l10n.Message{}), nil
+	return initialCredsStep(""), nil
 }
 
 func (d *DiscordMachineLogin) prepareMachine(ctx context.Context) error {
@@ -714,9 +707,9 @@ func (d *DiscordMachineLogin) stepForPrompt(ctx context.Context, prompt *discord
 
 	switch {
 	case prompt.CredsPrompt != nil:
-		var instructions l10n.Message
+		var instructions string
 		if prompt.CredsPrompt.Reason != "" {
-			instructions = msgStepCredsInvalidInstructions.Message()
+			instructions = msgStepCredsInvalidInstructions
 		}
 		return initialCredsStep(instructions), nil
 	case prompt.EmailVerifyPrompt != nil:
@@ -726,9 +719,9 @@ func (d *DiscordMachineLogin) stepForPrompt(ctx context.Context, prompt *discord
 		return emailVerificationStep(prompt.EmailVerifyPrompt.Retrying), nil
 	case prompt.PhoneVerifyPrompt != nil:
 		log.Info().Msg("Prompting user to verify the IP address via SMS")
-		instructions := msgStepSMSVerificationInstructions.Message()
+		instructions := msgStepSMSVerificationInstructions
 		if prompt.PhoneVerifyPrompt.Retrying {
-			instructions = msgStepSMSVerificationRetryInstructions.Message()
+			instructions = msgStepSMSVerificationRetryInstructions
 		}
 		return smsCodeStep(smsCodeStepOptions{
 			loginStepID:  LoginStepIDMachineSMSVerification,
