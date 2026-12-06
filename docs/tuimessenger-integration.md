@@ -23,15 +23,15 @@ Tests must use synthetic payloads and fake transports. Do not run the imported
 meowcord integration tests against a real account, browser or keychain. Running
 the standard bridge executable is not part of this prototype validation.
 
-## Work in progress
+## Prototype changes
 
-- Embed the factory as an explicitly enabled network; keep it out of defaults.
+- The embedding factory is explicitly selected and remains out of default networks.
 - Implemented: transient1024-entry LRU URL cache,8192-byte URL bound and numeric identity bounds; account-bearing cache keys retained.
 - Implemented: partial native ACK preserves absent/null mention counts, accepts explicit zero and publishes a copied state. Unexpected ACK response token contents are no longer logged.
 - The upstream fixed-date expiry test had expired by the inspection date; deterministic injected-time coverage preserves the production expired-URL rejection.
-- Prove normal-message and thread routing, original targets and account isolation.
-- Validate login cancellation/redaction and lifecycle behavior without credentials.
-- Run fake native/bridge/store/client/UI paths and review the exact final branch.
+- Synthetic routing/hierarchy/access and native ACK/delete/history target tests cover account-split thread portals.
+- Login-flow construction/cancellation is tested without a session or credentials.
+- Broader app short tests and exact-branch review remain release evidence, not live-account validation.
 
 No live credentials or existing user databases belong in this repository.
 
