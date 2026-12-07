@@ -1,8 +1,10 @@
 # Configuration options related to Discord guilds (also known as "servers").
 guilds:
+    # Discover already-joined guilds from gateway state; does not join servers.
+    all_joined: false
     # UNSTABLE: The IDs of the guilds to bridge. This is a stopgap measure
-    # during bridge development. If no guild IDs are specified, then no guilds
-    # are bridged at all.
+    # during bridge development. These supplement saved selections. If all_joined
+    # is false and no selections exist, no guilds are bridged.
     bridging_guild_ids: []
 
     # Should guild channel portals take on the guild icon as their avatars?

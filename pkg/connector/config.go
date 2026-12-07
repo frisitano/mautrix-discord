@@ -39,6 +39,7 @@ type Config struct {
 
 	Guilds struct {
 		BridgingGuildIDs []string `yaml:"bridging_guild_ids"`
+		AllJoined        bool     `yaml:"all_joined"`
 	} `yaml:"guilds"`
 
 	// ChannelNameTemplate formats Matrix room names for Discord channels other

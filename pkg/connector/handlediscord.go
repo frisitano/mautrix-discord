@@ -1314,6 +1314,11 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		if err := d.syncGuildRoles(ctx, evt.ID, evt.Roles); err != nil {
 			log.Err(err).Str("guild_id", evt.ID).Msg("Failed to sync guild roles from guild create event")
 		}
+		if d.connector.Config.Guilds.AllJoined {
+			if err := d.syncGuild(ctx, evt.ID); err != nil {
+				log.Err(err).Msg("Failed to discover joined guild")
+			}
+		}
 	case *discordgo.GuildUpdate:
 		d.handleGuildUpdate(ctx, evt.Guild)
 		if err := d.syncGuildRoles(ctx, evt.ID, evt.Roles); err != nil {

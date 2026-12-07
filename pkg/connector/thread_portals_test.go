@@ -254,3 +254,35 @@ func TestThreadPortalDeletionScope(t *testing.T) {
 		t.Fatal("thread deletion must not remove parent/siblings")
 	}
 }
+
+func TestAllJoinedGuildDiscoveryUsesOnlyMembershipState(t *testing.T) {
+	d := threadFixture(t, true)
+	d.UserLogin.Metadata = &discordid.UserLoginMetadata{}
+	d.connector.Config.Guilds.AllJoined = true
+	if !d.guildIsBridged("10") || !d.bridgedGuildIDsHas("10") {
+		t.Fatal("joined guild missing")
+	}
+	if d.guildIsBridged("999") {
+		t.Fatal("unknown guild treated as joined")
+	}
+	if err := d.Session.State.GuildAdd(&discordgo.Guild{ID: "11", Unavailable: true}); err != nil {
+		t.Fatal(err)
+	}
+	if d.guildIsBridged("11") || d.bridgedGuildIDsHas("11") {
+		t.Fatal("unavailable guild triggered discovery")
+	}
+	if err := d.Session.State.GuildRemove(&discordgo.Guild{ID: "10"}); err != nil {
+		t.Fatal(err)
+	}
+	if d.guildIsBridged("10") || d.bridgedGuildIDsHas("10") {
+		t.Fatal("departed guild retained automatic membership")
+	}
+	d.connector.Config.Guilds.BridgingGuildIDs = []string{"12"}
+	if !d.guildIsBridged("12") {
+		t.Fatal("explicit selection changed")
+	}
+}
+func (d *DiscordClient) bridgedGuildIDsHas(id string) bool {
+	_, ok := d.bridgedGuildIDs()[id]
+	return ok
+}

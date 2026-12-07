@@ -95,3 +95,20 @@ used; stored-token ownership, keychain behaviour and remote session revocation
 remain unvalidated. Normal bridgev2 login metadata still persists an operator-
 provided token when a login is explicitly performed; this prototype does not
 change it into an encrypted secrets vault.
+
+## Joined-server discovery
+
+The optional `guilds.all_joined` mode includes already-joined available guilds
+from the authenticated session state. It performs no search or join request.
+READY discovery and subsequent GuildCreate processing use the same serialized
+guild sync, so a burst of guild events does not fan out simultaneous metadata
+syncs. Unavailable guilds wait for an available GuildCreate; confirmed departure
+retains the existing account-scoped guild deletion path. Explicit/saved guild
+selections remain supported.
+
+The embedding application enables all-joined discovery and sets automatic
+initial/catch-up history limits to zero. Manual backfill tasks remain available
+for the existing per-room paginated history path. Discovery still creates local
+room/state metadata and retains normal upstream subscription behaviour; it is
+not a zero-traffic or zero-resource mode. History requests remain bounded by
+the manual page and existing native rate-limit mechanisms.

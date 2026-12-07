@@ -89,6 +89,7 @@ type DiscordClient struct {
 	lastSendAttempt      *SendAttempt
 
 	bridgedGuildsLock sync.RWMutex
+	guildSyncLock     sync.Mutex
 
 	vitalsMu  sync.Mutex // guards vitals and safetyHub
 	vitals    *vitals
@@ -929,6 +930,16 @@ func (d *DiscordClient) bridgedGuildIDs() map[string]struct{} {
 	}
 	d.bridgedGuildsLock.RUnlock()
 
+	// Discover membership from the authenticated gateway state, never a server search/join.
+	if d.connector.Config.Guilds.AllJoined && d.Session != nil && d.Session.State != nil {
+		d.Session.State.RLock()
+		for _, guild := range d.Session.State.Guilds {
+			if guild != nil && !guild.Unavailable {
+				bridgingGuildIDs[guild.ID] = struct{}{}
+			}
+		}
+		d.Session.State.RUnlock()
+	}
 	// guilds that were declared in the configuration file
 	for _, guildID := range d.connector.Config.Guilds.BridgingGuildIDs {
 		bridgingGuildIDs[guildID] = struct{}{}
@@ -938,6 +949,11 @@ func (d *DiscordClient) bridgedGuildIDs() map[string]struct{} {
 }
 
 func (d *DiscordClient) guildIsBridged(guildID string) bool {
+	if d.connector.Config.Guilds.AllJoined && d.Session != nil && d.Session.State != nil {
+		if guild, err := d.Session.State.Guild(guildID); err == nil && guild != nil && !guild.Unavailable {
+			return true
+		}
+	}
 	d.bridgedGuildsLock.RLock()
 	bridged := d.userLoginMetadata().BridgedGuildIDs[guildID]
 	d.bridgedGuildsLock.RUnlock()
@@ -1116,6 +1132,11 @@ func (d *DiscordClient) shouldBridgeChannel(
 }
 
 func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
+	d.guildSyncLock.Lock()
+	defer d.guildSyncLock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	log := zerolog.Ctx(ctx).With().
 		Str("guild_id", guildID).
 		Str("action", "bridge guild").
