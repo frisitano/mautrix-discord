@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -285,4 +286,27 @@ func TestAllJoinedGuildDiscoveryUsesOnlyMembershipState(t *testing.T) {
 func (d *DiscordClient) bridgedGuildIDsHas(id string) bool {
 	_, ok := d.bridgedGuildIDs()[id]
 	return ok
+}
+
+func TestAllJoinedConcurrentAvailability(t *testing.T) {
+	d := threadFixture(t, true)
+	d.UserLogin.Metadata = &discordid.UserLoginMetadata{}
+	d.connector.Config.Guilds.AllJoined = true
+	guild, err := d.Session.State.Guild("10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := 0; i < 1000; i++ {
+			d.Session.State.Lock()
+			guild.Unavailable = i%2 == 0
+			d.Session.State.Unlock()
+		}
+	})
+	for range 1000 {
+		_ = d.guildIsBridged("10")
+		_ = d.bridgedGuildIDs()
+	}
+	wg.Wait()
 }

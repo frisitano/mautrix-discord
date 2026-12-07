@@ -950,7 +950,12 @@ func (d *DiscordClient) bridgedGuildIDs() map[string]struct{} {
 
 func (d *DiscordClient) guildIsBridged(guildID string) bool {
 	if d.connector.Config.Guilds.AllJoined && d.Session != nil && d.Session.State != nil {
-		if guild, err := d.Session.State.Guild(guildID); err == nil && guild != nil && !guild.Unavailable {
+		// Hold State's lock while reading membership fields; Guild returns a
+		// shared pointer whose availability can change in a concurrent event.
+		d.Session.State.RLock()
+		joined := slices.ContainsFunc(d.Session.State.Guilds, func(guild *discordgo.Guild) bool { return guild != nil && guild.ID == guildID && !guild.Unavailable })
+		d.Session.State.RUnlock()
+		if joined {
 			return true
 		}
 	}
