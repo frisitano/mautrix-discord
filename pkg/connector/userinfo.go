@@ -73,8 +73,20 @@ func (d *DiscordClient) IsThisUser(ctx context.Context, userID networkid.UserID)
 	return userID == discordid.UserLoginIDToUserID(d.UserLogin.ID)
 }
 
-func (d *DiscordClient) makeUserAvatar(u *discordgo.User) *bridgev2.Avatar {
+func (d *DiscordClient) makeUserAvatar(ctx context.Context, u *discordgo.User) *bridgev2.Avatar {
 	url := u.AvatarURL("256")
+	// Reuse the existing lazy avatar media route. SDK profile refreshes also
+	// run during SendBatch, so skipping only the history preloop would still
+	// download every new author's avatar before a page could be returned.
+	if d.connector.MsgConv != nil && d.connector.MsgConv.DirectMedia && u.Avatar != "" {
+		mediaID, err := (&discordid.AvatarInfo{UserID: u.ID, Avatar: u.Avatar}).Encode()
+		if err == nil {
+			uri, e := d.connector.Bridge.Matrix.GenerateContentURI(ctx, mediaID)
+			if e == nil && uri != "" {
+				return &bridgev2.Avatar{ID: discordid.MakeAvatarID(url), MXC: uri}
+			}
+		}
+	}
 
 	return &bridgev2.Avatar{
 		ID: discordid.MakeAvatarID(url),
@@ -112,7 +124,7 @@ func (d *DiscordClient) getUserInfo(ctx context.Context, user *discordgo.User) *
 		// FIXME clear this for webhooks (stash in ghost metadata)
 		Identifiers: []string{fmt.Sprintf("discord:%s", user.String())},
 		Name:        ptr.Ptr(user.DisplayName()),
-		Avatar:      d.makeUserAvatar(user),
+		Avatar:      d.makeUserAvatar(ctx, user),
 		IsBot:       &user.Bot,
 	}
 }

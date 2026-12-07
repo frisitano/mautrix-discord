@@ -98,7 +98,11 @@ func (d *DiscordConnector) applyProxyToSession(
 	if err != nil {
 		return err
 	}
-	return discordtransport.ApplyToSession(session, settings)
+	if err := discordtransport.ApplyToSession(session, settings); err != nil {
+		return err
+	}
+	d.wrapSessionRequestMetrics(session)
+	return nil
 }
 
 // updateProxy re-resolves the proxy once for the given reason and applies it to
@@ -125,6 +129,7 @@ func (d *DiscordClient) updateProxy(ctx context.Context, reason string) bool {
 		}
 	}
 
+	d.connector.wrapSessionRequestMetrics(d.Session)
 	if d.connector.Config.ProxyMedia {
 		d.httpClient = settings.Compile()
 	}

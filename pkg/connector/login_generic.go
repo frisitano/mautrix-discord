@@ -57,6 +57,7 @@ func (dl *DiscordGenericLogin) FinalizeCreatingLogin(ctx context.Context, token 
 	if err != nil {
 		return nil, userVisibleLoginError(ctx, err)
 	}
+	dl.connector.wrapSessionRequestMetrics(session)
 	dl.Session = session
 
 	// Proxy the @me call so the IP presented to Discord is consistent.

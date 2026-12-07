@@ -60,7 +60,9 @@ type DiscordClient struct {
 	historyInstance    string
 	historyLive        map[string]historyLiveBoundary
 	recoveryBlocked    atomic.Bool
-	recoveryQueued     atomic.Bool
+	historyJobMu       sync.Mutex
+	historyJobBusy     bool
+	historyJobWaiter   *historyWaiter
 	gatewayReady       atomic.Bool
 	fullSyncDone       atomic.Bool // inverted (i.e. not needsInitSync) so zero value is "correct"
 	// seenReady is used to discern the initial READY payload from ones
@@ -128,6 +130,7 @@ func (d *DiscordConnector) LoadUserLogin(ctx context.Context, login *bridgev2.Us
 		}
 	}
 
+	d.wrapSessionRequestMetrics(session)
 	cl := DiscordClient{
 		connector: d,
 		UserLogin: login,
@@ -877,7 +880,7 @@ func (d *DiscordClient) canSeeGuildChannel(ctx context.Context, ch *discordgo.Ch
 	if errors.Is(err, discordgo.ErrStateNotFound) {
 		log.Debug().Msg("Fetching own membership in guild to check roles")
 
-		member, err := sess.GuildMember(ch.GuildID, myDiscordUserID)
+		member, err := sess.GuildMember(ch.GuildID, myDiscordUserID, discordgo.WithContext(ctx))
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed to get own membership in guild from server")
 		} else {

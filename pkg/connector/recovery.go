@@ -70,19 +70,82 @@ func (d *DiscordClient) RefreshConversation(ctx context.Context, p *bridgev2.Por
 	return d.queueHistoryJob(ctx, p, d.refreshConversation)
 }
 
-func (d *DiscordClient) queueHistoryJob(ctx context.Context, p *bridgev2.Portal, handle func(context.Context, *bridgev2.Portal) (bool, error)) (bool, error) {
-	// SDK enqueue is not context-aware. Admit at most one outstanding job per
-	// account, including a blocked enqueue; cancellation cannot spawn successors.
-	if !d.recoveryQueued.CompareAndSwap(false, true) {
-		return false, errors.New("Discord recovery already queued")
+type historyWaiter struct {
+	ctx     context.Context
+	ready   chan struct{}
+	granted bool
+}
+
+func (d *DiscordClient) releaseHistorySlot() {
+	d.historyJobMu.Lock()
+	defer d.historyJobMu.Unlock()
+	next := d.historyJobWaiter
+	d.historyJobWaiter = nil
+	if next != nil && next.ctx.Err() == nil {
+		next.granted = true
+		close(next.ready)
+	} else {
+		d.historyJobBusy = false
 	}
+}
+
+func (d *DiscordClient) acquireHistorySlot(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	release := sync.OnceFunc(d.releaseHistorySlot)
+	d.historyJobMu.Lock()
+	if !d.historyJobBusy {
+		d.historyJobBusy = true
+		d.historyJobMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			release()
+			return nil, err
+		}
+		return release, nil
+	}
+	// A cancelled waiter may be replaced synchronously, before its goroutine
+	// runs cleanup. Identity checks keep that cleanup from removing its successor.
+	if old := d.historyJobWaiter; old != nil && old.ctx.Err() == nil {
+		d.historyJobMu.Unlock()
+		return nil, errors.New("Discord history requests are busy; retry explicitly")
+	}
+	waiter := &historyWaiter{ctx: ctx, ready: make(chan struct{})}
+	d.historyJobWaiter = waiter
+	d.historyJobMu.Unlock()
+	select {
+	case <-waiter.ready:
+	case <-ctx.Done():
+	}
+	d.historyJobMu.Lock()
+	granted := waiter.granted
+	if d.historyJobWaiter == waiter {
+		d.historyJobWaiter = nil
+	}
+	d.historyJobMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		if granted {
+			release()
+		}
+		return nil, err
+	}
+	return release, nil
+}
+
+func (d *DiscordClient) queueHistoryJob(ctx context.Context, p *bridgev2.Portal, handle func(context.Context, *bridgev2.Portal) (bool, error)) (bool, error) {
+	// SDK enqueue is not context-aware. Keep one outstanding SDK job and at
+	// most one context-cancellable waiting request per account. A stable new
+	// channel can wait for the cancelled prior channel instead of failing at once.
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
+	release, err := d.acquireHistorySlot(ctx)
+	if err != nil {
+		return false, err
+	}
 	type outcome struct {
 		more bool
 		err  error
 	}
-	release := sync.OnceFunc(func() { d.recoveryQueued.Store(false) })
 	done := make(chan outcome, 1)
 	finished := make(chan struct{})
 	evt := &simplevent.EventMeta{PortalKey: p.PortalKey, Type: bridgev2.RemoteEventUnknown, PreHandleWithResultFunc: func(_ context.Context, current *bridgev2.Portal) *bridgev2.EventHandlingResult {
@@ -96,6 +159,10 @@ func (d *DiscordClient) queueHistoryJob(ctx context.Context, p *bridgev2.Portal,
 	queuedResult := make(chan bridgev2.EventHandlingResult, 1)
 	go func() {
 		defer release()
+		if ctx.Err() != nil {
+			queuedResult <- bridgev2.EventHandlingResultSuccess.WithError(ctx.Err())
+			return
+		}
 		queued := d.UserLogin.QueueRemoteEvent(evt)
 		queuedResult <- queued
 		if queued.Success && !queued.Ignored {

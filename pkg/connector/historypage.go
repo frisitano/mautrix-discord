@@ -17,6 +17,9 @@ import (
 // original message. An empty anchor means the latest window, not after=0.
 // Returned event IDs are the verified page, never a scan of the global cache.
 func (d *DiscordClient) ConversationHistoryPage(ctx context.Context, p *bridgev2.Portal, before *database.Message) ([]id.EventID, id.EventID, string, []string, bool, error) {
+	if !d.IsLoggedIn() {
+		return nil, "", "", nil, false, bridgev2.ErrNotLoggedIn
+	}
 	if p.Receiver != d.UserLogin.ID || discordid.ParseChannelPortalID(p.ID) == "" {
 		return nil, "", "", nil, false, errors.New("invalid history portal")
 	}
@@ -29,6 +32,9 @@ func (d *DiscordClient) ConversationHistoryPage(ctx context.Context, p *bridgev2
 	var proof []string
 	more, err := d.queueHistoryJob(ctx, p, func(ctx context.Context, current *bridgev2.Portal) (bool, error) {
 		ctx = discordid.WithHistoryPage(ctx)
+		if err := d.refreshHistoryChannel(ctx, current); err != nil {
+			return false, err
+		}
 		var previous historyLiveBoundary
 		d.recoveryMu.Lock()
 		epoch = d.historyEpochLocked()

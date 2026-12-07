@@ -25,3 +25,33 @@ contains a general overview of what is supported by the bridge.
 
 ## Discussion
 Matrix room: [#discord:maunium.net](https://matrix.to/#/#discord:maunium.net)
+
+### Embedded tuimessenger history request behavior
+
+The integration's explicit adjacent-history path uses one native message request
+per page, up to50 messages. One SDK history job is active per account, with at
+most one context-cancellable waiting request. A cancelled waiter can be replaced
+without its late cleanup removing the successor. The25-second budget includes
+waiting; it is not an unlimited background queue. This corrects immediate
+rejection of the next room while the previous room is still cancelling.
+
+Explicit history can refresh a cold channel's metadata and, when needed, its
+own private-thread membership. Original channel/guild/account checks and known
+revocations remain authoritative, followed by the existing permission gate.
+Warm metadata is reused. Guild role-membership lookup also observes the caller's
+context. A cold private thread can require channel, own guild-member and own
+thread-member reads before the message request; SDK retries can add HTTP attempts.
+No membership join, read acknowledgement or message send is added.
+
+When direct media is enabled, hashed user avatars use the existing lazy avatar
+media URI instead of downloading during every new-author profile update. This
+covers the SDK SendBatch profile path as well as the history preloop. Default
+avatars, direct-media-off and URI-generation failures retain the existing fetch
+fallback; this is not a claim that every cosmetic request is deferred.
+
+An optional Matrix connector WrapNetworkHTTPTransport hook instruments final
+REST/Gateway HTTP transports after TLS/proxy compilation and after proxy changes.
+It does not change request headers, retries, cookies, TLS or Gateway framing.
+Tuimessenger uses it for aggregate content-free request counters; socket frames
+and clients outside that instrumented HTTP path remain outside their coverage.
+All validation uses isolated synthetic transports, not live credentials/accounts.

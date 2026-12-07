@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"fmt"
+	"go.mau.fi/mautrix-discord/pkg/discordid"
 
 	"github.com/bwmarrin/discordgo"
 	"maunium.net/go/mautrix/bridgev2"
@@ -83,4 +84,63 @@ func (d *DiscordClient) requireMessageTarget(portal *bridgev2.Portal, target *da
 		return fmt.Errorf("message belongs to another Discord portal or legacy thread representation")
 	}
 	return nil
+}
+
+// Explicit owned history may refresh a cold channel cache. A persisted portal
+// does not itself grant access: all existing permission/private-member checks
+// still run after this bounded metadata lookup. Known revocation wins.
+func (d *DiscordClient) refreshHistoryChannel(ctx context.Context, p *bridgev2.Portal) error {
+	channelID := discordid.ParseChannelPortalID(p.ID)
+	if d.Session == nil || d.Session.State == nil || d.Session.State.User == nil {
+		return fmt.Errorf("Discord session is not ready")
+	}
+	if !d.connector.Config.ThreadPortals {
+		return nil
+	}
+	if p.Receiver != d.UserLogin.ID || channelID == "" {
+		return fmt.Errorf("invalid history channel")
+	}
+	d.threadAccessMu.RLock()
+	revoked := d.revokedThreads[channelID]
+	d.threadAccessMu.RUnlock()
+	if revoked {
+		return fmt.Errorf("Discord channel access is unavailable")
+	}
+	ch := d.channelWithID(ctx, channelID)
+	if ch == nil {
+		fresh, err := d.Session.Channel(channelID, discordgo.WithContext(ctx))
+		if err != nil {
+			return d.tryWrappingError(ctx, err)
+		}
+		if fresh == nil || fresh.ID != channelID {
+			return fmt.Errorf("Discord channel metadata mismatch")
+		}
+		meta, ok := p.Metadata.(*discordid.PortalMetadata)
+		if !ok || meta.GuildID != fresh.GuildID {
+			return fmt.Errorf("Discord channel ownership metadata mismatch")
+		}
+		if fresh.Type == discordgo.ChannelTypeGuildCategory || isPostChannel(fresh) {
+			return fmt.Errorf("grouping spaces are not Discord message channels")
+		}
+		if err = d.Session.State.ChannelAdd(fresh); err != nil {
+			return err
+		}
+		ch = fresh
+	}
+	if ch.Type == discordgo.ChannelTypeGuildPrivateThread && ch.Member == nil && !d.canSeeGuildChannel(ctx, ch) {
+		self := d.Session.State.User.ID
+		member, err := d.Session.ThreadMember(channelID, self, false, discordgo.WithContext(ctx))
+		if err != nil {
+			return d.tryWrappingError(ctx, err)
+		}
+		if member == nil || member.ID != channelID || member.UserID != self {
+			return fmt.Errorf("Discord private-thread membership is unavailable")
+		}
+		copy := *ch
+		copy.Member = member
+		if err = d.Session.State.ChannelAdd(&copy); err != nil {
+			return err
+		}
+	}
+	return d.requireNativeChannel(ctx, channelID, false)
 }
