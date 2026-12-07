@@ -57,6 +57,8 @@ type DiscordClient struct {
 	profileMu          sync.Mutex
 	recoveryMu         sync.Mutex
 	recoveryGeneration uint64
+	historyInstance    string
+	historyLive        map[string]historyLiveBoundary
 	recoveryBlocked    atomic.Bool
 	recoveryQueued     atomic.Bool
 	gatewayReady       atomic.Bool

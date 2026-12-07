@@ -12,6 +12,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -66,6 +67,10 @@ func (d *DiscordClient) RefreshConversation(ctx context.Context, p *bridgev2.Por
 	if p.Receiver != d.UserLogin.ID || discordid.ParseChannelPortalID(p.ID) == "" {
 		return false, errors.New("invalid Discord recovery portal")
 	}
+	return d.queueHistoryJob(ctx, p, d.refreshConversation)
+}
+
+func (d *DiscordClient) queueHistoryJob(ctx context.Context, p *bridgev2.Portal, handle func(context.Context, *bridgev2.Portal) (bool, error)) (bool, error) {
 	// SDK enqueue is not context-aware. Admit at most one outstanding job per
 	// account, including a blocked enqueue; cancellation cannot spawn successors.
 	if !d.recoveryQueued.CompareAndSwap(false, true) {
@@ -77,10 +82,12 @@ func (d *DiscordClient) RefreshConversation(ctx context.Context, p *bridgev2.Por
 		more bool
 		err  error
 	}
+	release := sync.OnceFunc(func() { d.recoveryQueued.Store(false) })
 	done := make(chan outcome, 1)
 	finished := make(chan struct{})
 	evt := &simplevent.EventMeta{PortalKey: p.PortalKey, Type: bridgev2.RemoteEventUnknown, PreHandleWithResultFunc: func(_ context.Context, current *bridgev2.Portal) *bridgev2.EventHandlingResult {
-		more, err := d.refreshConversation(ctx, current)
+		more, err := handle(ctx, current)
+		release()
 		done <- outcome{more, err}
 		close(finished)
 		res := bridgev2.EventHandlingResultSuccess.WithError(err)
@@ -88,7 +95,7 @@ func (d *DiscordClient) RefreshConversation(ctx context.Context, p *bridgev2.Por
 	}}
 	queuedResult := make(chan bridgev2.EventHandlingResult, 1)
 	go func() {
-		defer d.recoveryQueued.Store(false)
+		defer release()
 		queued := d.UserLogin.QueueRemoteEvent(evt)
 		queuedResult <- queued
 		if queued.Success && !queued.Ignored {
@@ -145,13 +152,13 @@ func (d *DiscordClient) refreshConversation(ctx context.Context, p *bridgev2.Por
 	if !dirty {
 		return false, nil
 	}
-	initial := anchor == ""
+	initial := anchor == "" || anchor == "0"
 	for page := 0; page < 4; page++ {
 		if err := ctx.Err(); err != nil {
 			return true, err
 		}
 		var boundary *database.Message
-		if anchor != "" {
+		if !initial {
 			boundary = &database.Message{ID: discordid.MakeMessageID(anchor), Room: p.PortalKey}
 		}
 		batch, err := d.FetchMessages(ctx, bridgev2.FetchMessagesParams{Portal: p, Forward: true, AnchorMessage: boundary, Count: 50})

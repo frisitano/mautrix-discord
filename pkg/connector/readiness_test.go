@@ -271,3 +271,26 @@ func TestReadinessFailedAdmissionKeepsPredecessorCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHistoryLivePredecessorIsScopedToChannelAndEpoch(t *testing.T) {
+	d := &DiscordClient{}
+	epoch, before := d.captureHistoryLive("20", "100")
+	if epoch == "" || before != "" {
+		t.Fatal("bad initial epoch")
+	}
+	next, before := d.captureHistoryLive("20", "101")
+	if next != epoch || before != "100" {
+		t.Fatal("lost predecessor")
+	}
+	_, before = d.captureHistoryLive("30", "200")
+	if before != "" {
+		t.Fatal("cross-channel predecessor")
+	}
+	d.recoveryMu.Lock()
+	d.recoveryGeneration++
+	d.recoveryMu.Unlock()
+	next, before = d.captureHistoryLive("20", "102")
+	if next == epoch || before != "" {
+		t.Fatal("reconnect reused old proof")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/bwmarrin/discordgo"
+	"go.mau.fi/mautrix-discord/pkg/discordid"
 	"golang.org/x/sync/semaphore"
 	"hash/fnv"
 	"sync"
@@ -13,10 +14,11 @@ import (
 // and goroutine-per-event dispatch. Saturation backpressures the one gateway
 // reader; it never silently drops an event. Cancellation stops that generation.
 type queuedDiscordEvent struct {
-	event      any
-	guild      string
-	generation uint64
-	weight     int64
+	historyEpoch, historyBefore string
+	event                       any
+	guild                       string
+	generation                  uint64
+	weight                      int64
 }
 type discordWorkQueue struct {
 	ctx     context.Context
@@ -116,7 +118,7 @@ func (d *DiscordClient) queueDiscordWork(key string, event any) {
 	if d.work == nil {
 		d.work = newDiscordWorkQueue(d.UserLogin.Bridge.BackgroundCtx, func(ctx context.Context, work queuedDiscordEvent) {
 			if ctx.Err() == nil && work.generation == d.workGeneration.Load() {
-				d.handleDiscordEventContext(ctx, work.event)
+				d.handleDiscordEventContext(discordid.WithHistoryLive(ctx, work.historyEpoch, work.historyBefore), work.event)
 			}
 		})
 	}
@@ -127,7 +129,11 @@ func (d *DiscordClient) queueDiscordWork(key string, event any) {
 	if e, ok := event.(*discordgo.GuildCreate); ok {
 		guild = e.ID
 	}
-	q.submit(key, queuedDiscordEvent{event: event, guild: guild, generation: generation})
+	epoch, before := "", ""
+	if msg, ok := event.(*discordgo.MessageCreate); ok && msg.Message != nil {
+		epoch, before = d.captureHistoryLive(msg.ChannelID, msg.ID)
+	}
+	q.submit(key, queuedDiscordEvent{event: event, guild: guild, generation: generation, historyEpoch: epoch, historyBefore: before})
 }
 func (d *DiscordClient) stopDiscordWork() {
 	d.workMu.Lock()

@@ -68,6 +68,7 @@ func (em *DiscordEventMeta) PortalReceiverIsUncertain() bool {
 }
 
 type DiscordMessage struct {
+	LiveEpoch, LiveBefore string
 	*DiscordEventMeta
 	Data         *discordgo.Message
 	Client       *DiscordClient
@@ -341,6 +342,16 @@ func (m *DiscordMessage) GetTransactionID() networkid.TransactionID {
 func (m *DiscordMessage) ConvertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI) (*bridgev2.ConvertedMessage, error) {
 	converted := m.Client.connector.MsgConv.ToMatrix(ctx, portal, intent, m.Client.UserLogin, m.Client.Session, m.Data, m.ThreadRootID)
 	converted.MergeCaption()
+	if m.LiveEpoch != "" {
+		for _, part := range converted.Parts {
+			if part.Extra == nil {
+				part.Extra = map[string]any{}
+			}
+			part.Extra["fi.mau.discord.history_epoch"] = m.LiveEpoch
+			part.Extra["fi.mau.discord.history_after"] = m.LiveBefore
+			part.Extra["fi.mau.discord.history_live"] = true
+		}
+	}
 	return converted, nil
 }
 
@@ -1488,6 +1499,7 @@ func (d *DiscordClient) handleDiscordEventContext(parent context.Context, rawEvt
 		d.queueMissingPostStarter(ctx, evt.Message, route)
 
 		wrappedEvt := d.wrapDiscordMessage(ctx, evt.Message, route, bridgev2.RemoteEventMessage)
+		wrappedEvt.LiveEpoch, wrappedEvt.LiveBefore = discordid.HistoryLive(ctx)
 		d.UserLogin.Bridge.QueueRemoteEvent(d.UserLogin, &wrappedEvt)
 	case *discordgo.MessageUpdate:
 		ctx, log := messageCtx(ctx, evt.Message)
