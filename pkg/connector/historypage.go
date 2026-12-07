@@ -9,6 +9,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/id"
+	"strconv"
 	"strings"
 )
 
@@ -46,7 +47,8 @@ func (d *DiscordClient) ConversationHistoryPage(ctx context.Context, p *bridgev2
 		last := ""
 		for _, msg := range batch.Messages {
 			native := discordid.ParseMessageID(msg.ID)
-			if native == "" || last != "" && compareMessageIDs(native, last) <= 0 || before != nil && compareMessageIDs(native, discordid.ParseMessageID(before.ID)) >= 0 {
+			n, parseErr := strconv.ParseInt(native, 10, 64)
+			if parseErr != nil || n <= 0 || strconv.FormatInt(n, 10) != native || last != "" && compareMessageIDs(native, last) <= 0 || before != nil && compareMessageIDs(native, discordid.ParseMessageID(before.ID)) >= 0 {
 				return false, errors.New("history is not an adjacent before page")
 			}
 			last = native
