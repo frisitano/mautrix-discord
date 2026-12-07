@@ -1,4 +1,4 @@
--- v0 -> v4 (compatible with v1+): latest schema
+-- v0 -> v5 (compatible with v1+): latest schema
 
 -- https://docs.discord.com/developers/resources/emoji#emoji-object
 CREATE TABLE custom_emoji (
@@ -50,3 +50,12 @@ CREATE TABLE discord_thread (
 );
 CREATE UNIQUE INDEX discord_thread_user_login_root_msg_uidx
 ON discord_thread (user_login_id, root_message_id);
+
+CREATE TABLE discord_recovery (
+ user_login_id TEXT NOT NULL,
+ channel_id TEXT NOT NULL,
+ anchor TEXT NOT NULL,
+ dirty BOOLEAN NOT NULL DEFAULT true,
+ revision BIGINT NOT NULL DEFAULT 0,
+ PRIMARY KEY(user_login_id,channel_id)
+);

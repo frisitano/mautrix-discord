@@ -85,6 +85,7 @@ func (d *DiscordClient) FetchMessages(ctx context.Context, fetchParams bridgev2.
 
 	guildID := fetchParams.Portal.Metadata.(*discordid.PortalMetadata).GuildID
 	refererOpt := makeDiscordReferer(guildID, parentChannelID, threadChannelID)
+	opts := []discordgo.RequestOption{refererOpt, discordgo.WithContext(ctx)}
 
 	log := zerolog.Ctx(ctx).With().
 		Str("action", "fetch messages").
@@ -121,15 +122,18 @@ func (d *DiscordClient) FetchMessages(ctx context.Context, fetchParams bridgev2.
 	var msgs []*discordgo.Message
 	var err error
 	if fetchParams.Forward {
-		count = fetchParams.Count
-		msgs, err = d.fetchMessagesNewerThan(channelID, afterID, count, refererOpt)
+		count = min(fetchParams.Count, 100)
+		msgs, err = d.fetchMessagesNewerThan(channelID, afterID, count, opts...)
 	} else {
-		msgs, err = d.Session.ChannelMessages(channelID, count, beforeID, afterID, "", refererOpt)
+		msgs, err = d.Session.ChannelMessages(channelID, count, beforeID, afterID, "", opts...)
 	}
 	<-d.historyFetchSem
 	var restErr *discordgo.RESTError
 	if errors.As(err, &restErr) && restErr.Message != nil &&
 		(restErr.Message.Code == discordgo.ErrCodeMissingAccess || restErr.Message.Code == discordgo.ErrCodeUnknownChannel || restErr.Message.Code == errCodeMissingAgeGatedAccess) {
+		if discordid.IsRecovery(ctx) {
+			return nil, d.tryWrappingError(ctx, err)
+		}
 		log.Warn().Err(err).Msg("Channel history is inaccessible, nothing to backfill")
 		return &bridgev2.FetchMessagesResponse{
 			Forward: fetchParams.Forward,
@@ -287,9 +291,7 @@ func (d *DiscordClient) fetchMessagesNewerThan(channelID, afterID string, count 
 	if afterID != "" {
 		limit := min(count, 100)
 		page, err := d.Session.ChannelMessages(channelID, limit, "", afterID, "", opts...)
-		if err != nil || len(page) < limit {
-			return page, err
-		}
+		return page, err
 	}
 	var msgs []*discordgo.Message
 	beforeID := ""

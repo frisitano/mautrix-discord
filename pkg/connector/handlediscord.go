@@ -1075,21 +1075,38 @@ func (d *DiscordClient) handleDiscordStateEvent(rawEvt any) {
 
 	switch evt := rawEvt.(type) {
 	case *discordgo.Disconnect:
+		if err := d.snapshotRecovery(ctx); err != nil {
+			d.recoveryBlocked.Store(true)
+			log.Error().Err(err).Msg("Cannot preserve Discord recovery boundaries")
+		}
 		d.gatewayReady.Store(false)
 		d.UserLogin.Log.Warn().Msg("Disconnected from Discord gateway, waiting for discordgo to reconnect")
 		if d.HasToken() {
-			d.UserLogin.BridgeState.Send(status.BridgeState{
+			d.sendBridgeState(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
 				Error:      DCWebsocketDisconnected,
 			})
 		}
 	case *discordgo.Resumed:
+		if d.recoveryBlocked.Load() {
+			if err := d.snapshotRecovery(ctx); err != nil {
+				d.sendCurrentState(ctx)
+				return
+			}
+			d.recoveryBlocked.Store(false)
+		}
 		d.gatewayReady.Store(true)
 	case *discordgo.ReadySupplemental:
 		log.Info().
 			Int("n_lazy_private_channels", len(evt.LazyPrivateChannels)).
 			Msg("Received supplemental READY")
 	case *discordgo.Ready:
+		if err := d.snapshotRecovery(ctx); err != nil {
+			d.recoveryBlocked.Store(true)
+			log.Error().Err(err).Msg("Cannot preserve Discord recovery boundaries")
+			return
+		}
+		d.recoveryBlocked.Store(false)
 		d.gatewayReady.Store(true)
 		readiedBefore := d.seenReady.Swap(true)
 
@@ -1235,6 +1252,9 @@ func (d *DiscordClient) openFriendRequestDM(ctx context.Context, userID string) 
 }
 
 func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
+	d.handleDiscordEventContext(d.UserLogin.Bridge.BackgroundCtx, rawEvt)
+}
+func (d *DiscordClient) handleDiscordEventContext(parent context.Context, rawEvt any) {
 	defer func() {
 		err := recover()
 		if err == nil {
@@ -1256,7 +1276,7 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 	log := d.UserLogin.Log.With().Str("action", "handle discord event").
 		Type("event_type", rawEvt).
 		Logger()
-	ctx := log.WithContext(d.UserLogin.Bridge.BackgroundCtx)
+	ctx := log.WithContext(parent)
 
 	// NOTE: discordgo seemingly dispatches both the proper unmarshalled type
 	// (e.g. `*discordgo.TypingStart`) _as well as_ a "raw" *discordgo.Event
@@ -1288,7 +1308,7 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		// Catch up on profile changes that might've occurred while we were
 		// offline.
 		d.syncRemoteProfile(ctx)
-		go d.resyncGhostsFromReady(ctx, evt)
+		d.resyncGhostsFromReady(ctx, evt)
 		d.refreshSafetyHub(ctx)
 		d.pokeVitals(ctx)
 		d.sendCurrentState(ctx) // (pokeVitals already enqueued a new bridge state but let's be explicit about it here.)
@@ -1311,13 +1331,10 @@ func (d *DiscordClient) handleDiscordEvent(rawEvt any) {
 		if evt.Unavailable {
 			break
 		}
-		if err := d.syncGuildRoles(ctx, evt.ID, evt.Roles); err != nil {
-			log.Err(err).Str("guild_id", evt.ID).Msg("Failed to sync guild roles from guild create event")
-		}
 		if d.connector.Config.Guilds.AllJoined {
-			if err := d.syncGuild(ctx, evt.ID); err != nil {
-				log.Err(err).Msg("Failed to discover joined guild")
-			}
+			d.scheduleMetadata(evt.ID)
+		} else if err := d.syncGuildRoles(ctx, evt.ID, evt.Roles); err != nil {
+			log.Err(err).Msg("Failed to sync guild roles")
 		}
 	case *discordgo.GuildUpdate:
 		d.handleGuildUpdate(ctx, evt.Guild)

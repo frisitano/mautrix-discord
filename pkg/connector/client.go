@@ -53,9 +53,14 @@ type DiscordClient struct {
 	Session        *discordgo.Session
 	httpClient     *http.Client
 
-	stopConnecting atomic.Pointer[context.CancelFunc]
-	gatewayReady   atomic.Bool
-	fullSyncDone   atomic.Bool // inverted (i.e. not needsInitSync) so zero value is "correct"
+	stopConnecting     atomic.Pointer[context.CancelFunc]
+	profileMu          sync.Mutex
+	recoveryMu         sync.Mutex
+	recoveryGeneration uint64
+	recoveryBlocked    atomic.Bool
+	recoveryQueued     atomic.Bool
+	gatewayReady       atomic.Bool
+	fullSyncDone       atomic.Bool // inverted (i.e. not needsInitSync) so zero value is "correct"
 	// seenReady is used to discern the initial READY payload from ones
 	// received during reconnections (where resumption is not possible).
 	seenReady atomic.Bool
@@ -63,8 +68,12 @@ type DiscordClient struct {
 	markedOpened     map[string]time.Time
 	markedOpenedLock sync.Mutex
 
-	channelEvents     map[string][]any
-	channelEventsLock sync.Mutex
+	workMu         sync.Mutex
+	work           *discordWorkQueue
+	metadataWork   *discordMetadataQueue
+	workGeneration atomic.Uint64
+	subscribedMu   sync.Mutex
+	subscribed     map[string]bool
 
 	// A map of guild ID (or "" for the settings concerning private channels)
 	// to its corresponding UserGuildSettings.
@@ -129,7 +138,6 @@ func (d *DiscordConnector) LoadUserLogin(ctx context.Context, login *bridgev2.Us
 		readStates:      make(map[string]*discordgo.ReadState),
 		relationships:   make(map[string]*discordgo.Relationship),
 		historyFetchSem: make(chan struct{}, maxConcurrentHistoryFetches),
-		channelEvents:   make(map[string][]any),
 	}
 	login.Client = &cl
 
@@ -142,7 +150,7 @@ func (d *DiscordConnector) LoadUserLogin(ctx context.Context, login *bridgev2.Us
 			if cl.connector.proxyConfigured() && !cl.updateProxy(cl.connector.Bridge.BackgroundCtx, "reconnect") {
 				// Failed to update the proxy. Continue reconnecting via the
 				// last good proxy, but report the failure.
-				cl.UserLogin.BridgeState.Send(status.BridgeState{
+				cl.sendBridgeState(status.BridgeState{
 					StateEvent: status.StateTransientDisconnect,
 					Error:      DCProxyResolveFail,
 				})
@@ -170,7 +178,7 @@ func (d *DiscordClient) Connect(ctx context.Context) {
 			Bool("lacking_session", lacksSession).
 			Msg("Refusing to connect")
 
-		d.UserLogin.BridgeState.Send(status.BridgeState{
+		d.sendBridgeState(status.BridgeState{
 			StateEvent: status.StateBadCredentials,
 			Error:      DCNotLoggedIn,
 			UserAction: status.UserActionRelogin,
@@ -233,6 +241,10 @@ func vitalsErrorCode(v *vitals) (code status.BridgeStateErrorCode) {
 }
 
 func (d *DiscordClient) sendCurrentState(ctx context.Context) {
+	if d.recoveryBlocked.Load() {
+		d.sendBridgeState(status.BridgeState{StateEvent: status.StateUnknownError, Error: DCRecoveryBoundary})
+		return
+	}
 	log := zerolog.Ctx(ctx)
 
 	vitals := d.peekVitals()
@@ -245,7 +257,7 @@ func (d *DiscordClient) sendCurrentState(ctx context.Context) {
 	}
 
 	if vitals.RequiresUserIntervention() {
-		d.UserLogin.BridgeState.Send(status.BridgeState{
+		d.sendBridgeState(status.BridgeState{
 			StateEvent: status.StateBadCredentials,
 			Error:      vitalsErrorCode(vitals),
 			UserAction: status.UserActionOpenNative,
@@ -258,7 +270,7 @@ func (d *DiscordClient) sendCurrentState(ctx context.Context) {
 		return
 	}
 
-	d.UserLogin.BridgeState.Send(status.BridgeState{
+	d.sendBridgeState(status.BridgeState{
 		StateEvent: status.StateConnected,
 		Info:       info,
 	})
@@ -278,7 +290,7 @@ func (d *DiscordClient) tokenInvalidated(ctx context.Context, circumstance strin
 	log := zerolog.Ctx(ctx)
 	log.Info().Msg("Invalidating user login")
 
-	d.UserLogin.BridgeState.Send(status.BridgeState{
+	d.sendBridgeState(status.BridgeState{
 		StateEvent: status.StateBadCredentials,
 		Error:      DCWebsocketDisconnect4004,
 		UserAction: status.UserActionRelogin,
@@ -326,7 +338,7 @@ func (d *DiscordClient) connectRetrying(ctx context.Context, retryCount int, pre
 	log := zerolog.Ctx(ctx).With().Int("retry_count", retryCount).Logger()
 
 	log.Debug().Msg("Connecting to Discord")
-	d.UserLogin.BridgeState.Send(status.BridgeState{
+	d.sendBridgeState(status.BridgeState{
 		StateEvent: status.StateConnecting,
 	})
 
@@ -346,7 +358,7 @@ func (d *DiscordClient) connectRetrying(ctx context.Context, retryCount int, pre
 	}
 
 	if d.connector.proxyConfigured() && !d.updateProxy(ctx, "connect") {
-		d.UserLogin.BridgeState.Send(status.BridgeState{
+		d.sendBridgeState(status.BridgeState{
 			StateEvent: status.StateTransientDisconnect,
 			Error:      DCProxyResolveFail,
 		})
@@ -370,7 +382,7 @@ func (d *DiscordClient) connectRetrying(ctx context.Context, retryCount int, pre
 			// Don't retry.
 			d.tokenInvalidated(ctx, "when connecting")
 		} else {
-			d.UserLogin.BridgeState.Send(status.BridgeState{
+			d.sendBridgeState(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
 				Error:      DCUnknownWebsocketError,
 				Info:       map[string]any{"go_error": err.Error()},
@@ -394,16 +406,47 @@ func (d *DiscordClient) handleDiscordEventSync(event any) {
 
 	// Dispatch event handlers that maintain important state synchronously, or
 	// else we might end up inadvertently relying on goroutine scheduling.
+	if _, ok := event.(*discordgo.Connect); ok {
+		d.subscribedMu.Lock()
+		d.subscribed = make(map[string]bool)
+		d.subscribedMu.Unlock()
+	}
 	d.handleDiscordStateEvent(event)
+	if _, ok := event.(*discordgo.Disconnect); ok {
+		d.stopDiscordWork()
+		return
+	}
+	if d.recoveryBlocked.Load() {
+		return
+	}
 
 	if d.isUnbridgedGuildEvent(event) {
 		return
 	}
-	if channelID := d.orderedEventChannelID(event); channelID != "" {
-		d.queueChannelEvent(channelID, event)
-	} else {
-		go d.handleDiscordEvent(event)
+	if msg, ok := event.(*discordgo.MessageCreate); ok && msg.Message != nil {
+		ctx, cancel := context.WithTimeout(d.UserLogin.Bridge.BackgroundCtx, 10*time.Second)
+		channel := msg.ChannelID
+		if !d.connector.Config.ThreadPortals {
+			channel = d.orderedEventChannelID(event)
+		}
+		p, err := d.UserLogin.Bridge.GetExistingPortalByKey(ctx, networkid.PortalKey{ID: discordid.MakeChannelPortalIDWithID(channel), Receiver: d.UserLogin.ID})
+		if err == nil && p != nil && p.MXID != "" {
+			err = d.markRecoveryDirty(ctx, p)
+		}
+		cancel()
+		if err != nil {
+			d.recoveryBlocked.Store(true)
+			d.UserLogin.Log.Error().Err(err).Msg("Discord recovery boundary unavailable; reconnect required")
+			d.sendCurrentState(d.UserLogin.Bridge.BackgroundCtx)
+			return
+		}
 	}
+
+	key := d.orderedEventChannelID(event)
+	if key == "" {
+		key = metadataEventKey(event)
+	}
+	d.queueDiscordWork(key, event)
 }
 
 func (d *DiscordClient) orderedEventChannelID(event any) string {
@@ -466,33 +509,6 @@ func reactionChannelID(reaction *discordgo.MessageReaction) string {
 		return ""
 	}
 	return reaction.ChannelID
-}
-
-func (d *DiscordClient) queueChannelEvent(channelID string, event any) {
-	d.channelEventsLock.Lock()
-	queue, running := d.channelEvents[channelID]
-	d.channelEvents[channelID] = append(queue, event)
-	d.channelEventsLock.Unlock()
-	if !running {
-		go d.runChannelEvents(channelID)
-	}
-}
-
-func (d *DiscordClient) runChannelEvents(channelID string) {
-	for {
-		d.channelEventsLock.Lock()
-		queue := d.channelEvents[channelID]
-		if len(queue) == 0 {
-			delete(d.channelEvents, channelID)
-			d.channelEventsLock.Unlock()
-			return
-		}
-		event := queue[0]
-		queue[0] = nil
-		d.channelEvents[channelID] = queue[1:]
-		d.channelEventsLock.Unlock()
-		d.handleDiscordEvent(event)
-	}
 }
 
 func (d *DiscordClient) isUnbridgedGuildEvent(event any) bool {
@@ -642,6 +658,10 @@ func (d *DiscordClient) applySingleGuildSettings(s *discordgo.UserGuildSettings)
 }
 
 func (d *DiscordClient) Disconnect() {
+	if err := d.snapshotRecovery(d.UserLogin.Bridge.BackgroundCtx); err != nil {
+		d.recoveryBlocked.Store(true)
+	}
+	d.stopDiscordWork()
 	if stopConnecting := d.stopConnecting.Swap(nil); stopConnecting != nil {
 		(*stopConnecting)()
 	}
@@ -705,8 +725,7 @@ func (d *DiscordClient) beginFullSync(ctx context.Context) {
 		return
 	}
 
-	go d.syncRemoteProfile(ctx) // don't block the caller
-	d.beginResyncingChatsAndSpaces(ctx)
+	d.scheduleMetadata("")
 }
 
 // beginResyncingChatsAndSpaces reconciles guild spaces against the latest gateway state
@@ -716,28 +735,22 @@ func (d *DiscordClient) beginFullSync(ctx context.Context) {
 // This should be called on every (re)connection where we may have missed
 // gateway events.
 func (d *DiscordClient) beginResyncingChatsAndSpaces(ctx context.Context) {
-	// Build the set of IDs for all guilds the user is definitively a member
-	// of. This includes guilds that are currently unavailable. Also note that
-	// we pointedly don't do this in the goroutines we're about to spawn, in
-	// order to avoid races.
-	//
-	// The READY payload is the only authoritative source on which guilds the
-	// user is a member of, as guilds are evicted from discordgo's in-memory
-	// state when they are "deleted", even if only due to unavailability (i.e.
-	// a Discord service outage).
-	//
-	// In other words, a guild's absence from discordgo State is not enough to
-	// determine if the user is a member of that guild or not.
 	guildIDs := make(exmaps.Set[string])
 	d.Session.State.RLock()
-	for _, guild := range d.Session.State.Guilds {
-		guildIDs.Add(guild.ID)
+	for _, g := range d.Session.State.Guilds {
+		guildIDs.Add(g.ID)
 	}
 	d.Session.State.RUnlock()
-
-	go d.reconcileGuildSpaces(ctx, guildIDs)
-	go d.syncPrivateChannels(ctx)
-	go d.syncGuilds(ctx)
+	d.reconcileGuildSpaces(ctx, guildIDs)
+	d.syncPrivateChannels(ctx)
+	d.syncGuilds(ctx)
+}
+func (d *DiscordClient) runFullSync(ctx context.Context) {
+	d.syncRemoteProfile(ctx)
+	d.beginResyncingChatsAndSpaces(ctx)
+	if ctx.Err() != nil {
+		d.fullSyncDone.Store(false)
+	}
 }
 
 func (d *DiscordClient) existingPortals(ctx context.Context) iter.Seq[*bridgev2.Portal] {
@@ -985,13 +998,19 @@ func (d *DiscordClient) syncGuilds(ctx context.Context) {
 	guildIDs := slices.Sorted(maps.Keys(d.bridgedGuildIDs()))
 
 	for _, guildID := range guildIDs {
+		if ctx.Err() != nil {
+			return
+		}
 		log := zerolog.Ctx(ctx).With().
 			Str("guild_id", guildID).
 			Str("action", "sync guild").
 			Logger()
 
-		err := d.syncGuild(log.WithContext(ctx), guildID)
+		current, cancel := context.WithTimeout(log.WithContext(ctx), 25*time.Second)
+		err := d.syncGuild(current, guildID)
+		cancel()
 		if err != nil {
+			d.fullSyncDone.Store(false)
 			log.Err(err).Msg("Couldn't bridge guild during sync")
 		}
 	}
@@ -1204,6 +1223,9 @@ func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
 	// Now that all possible parent spaces exist, we can fan out the syncing of
 	// all guild channels we can see.
 	for _, visibleCh := range visibleChannels {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		d.bridgeGuildChannel(ctx, visibleCh)
 	}
 
@@ -1220,6 +1242,14 @@ func (d *DiscordClient) syncGuild(ctx context.Context, guildID string) error {
 }
 
 func (d *DiscordClient) subscribeGuild(ctx context.Context, guildID string) {
+	d.subscribedMu.Lock()
+	defer d.subscribedMu.Unlock()
+	if d.subscribed[guildID] {
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		return
+	}
 	log := zerolog.Ctx(ctx)
 
 	log.Debug().Msg("Subscribing to guild")
@@ -1231,10 +1261,19 @@ func (d *DiscordClient) subscribeGuild(ctx context.Context, guildID string) {
 	})
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to subscribe to guild, proceeding")
+	} else {
+		if d.subscribed == nil {
+			d.subscribed = make(map[string]bool)
+		}
+		d.subscribed[guildID] = true
 	}
 }
 
+const maxAssetBytes = 8 << 20
+
 func httpGet(ctx context.Context, httpClient *http.Client, url, thing string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare request: %w", err)
@@ -1249,9 +1288,15 @@ func httpGet(ctx context.Context, httpClient *http.Client, url, thing string) ([
 		return nil, fmt.Errorf("failed to download %s: got HTTP %d", thing, resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(resp.Body)
+	if resp.ContentLength > maxAssetBytes {
+		return nil, fmt.Errorf("%s exceeds byte limit", thing)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAssetBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s data: %w", thing, err)
+	}
+	if len(data) > maxAssetBytes {
+		return nil, fmt.Errorf("%s exceeds byte limit", thing)
 	}
 	return data, nil
 }
@@ -1382,6 +1427,8 @@ func (d *DiscordClient) channelWithID(ctx context.Context, channelID string) *di
 }
 
 func (d *DiscordClient) syncRemoteProfile(ctx context.Context) bool {
+	d.profileMu.Lock()
+	defer d.profileMu.Unlock()
 	if !d.IsLoggedIn() {
 		return false
 	}
@@ -1391,7 +1438,13 @@ func (d *DiscordClient) syncRemoteProfile(ctx context.Context) bool {
 		Logger()
 	ctx = log.WithContext(ctx)
 
+	d.Session.State.RLock()
 	me := d.Session.State.User
+	if me != nil {
+		copy := *me
+		me = &copy
+	}
+	d.Session.State.RUnlock()
 	if me == nil {
 		return false
 	}
@@ -1482,7 +1535,7 @@ func (d *DiscordClient) wrapReceived40002(ctx context.Context, err error) error 
 
 	// TODO: Make this bridge state actually sticky/latching. This needs to
 	// stop the backfill loops.
-	d.UserLogin.BridgeState.Send(status.BridgeState{
+	d.sendBridgeState(status.BridgeState{
 		StateEvent: status.StateBadCredentials,
 		UserAction: status.UserActionOpenNative,
 		Error:      DCHTTP40002,
@@ -1726,4 +1779,10 @@ func (d *DiscordClient) removeRelationship(userID string) {
 	defer d.relationshipLock.Unlock()
 
 	delete(d.relationships, userID)
+}
+
+func (d *DiscordClient) sendBridgeState(state status.BridgeState) {
+	d.profileMu.Lock()
+	defer d.profileMu.Unlock()
+	d.UserLogin.BridgeState.Send(state)
 }

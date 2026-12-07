@@ -19,6 +19,7 @@ package connector
 import "maunium.net/go/mautrix/bridgev2/status"
 
 const (
+	DCRecoveryBoundary        status.BridgeStateErrorCode = "dc-recovery-boundary"
 	DCNotLoggedIn             status.BridgeStateErrorCode = "dc-not-logged-in"
 	DCWebsocketDisconnect4004 status.BridgeStateErrorCode = "dc-websocket-disconnect-4004"
 	DCUnknownWebsocketError   status.BridgeStateErrorCode = "dc-unknown-websocket-error"
@@ -56,6 +57,7 @@ func init() {
 	status.BridgeStateHumanErrors.Update(status.BridgeStateErrorMap{
 		DCWebsocketDisconnect4004: "Please log in to your Discord account again.",
 		DCNotLoggedIn:             "Please log in to your Discord account.",
+		DCRecoveryBoundary:        "Message recovery is paused by a local database error. Resolve it and reconnect.",
 		DCProxyResolveFail:        "Failed to update proxy",
 		DCHTTP40002:               accountVerificationRequiredMessage,
 		DCUnknownWebsocketError:   "Couldn't connect to Discord, retrying.",

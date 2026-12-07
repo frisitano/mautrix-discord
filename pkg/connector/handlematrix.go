@@ -211,6 +211,7 @@ func (d *DiscordClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.M
 
 	return &bridgev2.MatrixMessageResponse{
 		DB:            dbMessage,
+		StreamOrder:   parsedDiscordStreamOrder(sentMsg.ID),
 		RemovePending: txnID,
 	}, nil
 }
@@ -958,4 +959,9 @@ func (d *DiscordClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev
 	}
 	_, err := d.Session.ChannelDelete(channelID, makeDiscordReferer("", channelID, ""), discordgo.WithQueryParam("silent", "false"))
 	return d.tryWrappingError(ctx, err)
+}
+
+func parsedDiscordStreamOrder(value string) int64 {
+	order, _ := strconv.ParseInt(value, 10, 64)
+	return order
 }
