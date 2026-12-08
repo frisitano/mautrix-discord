@@ -62,7 +62,7 @@ func (d *DiscordClient) ConversationHistoryPage(ctx context.Context, p *bridgev2
 		}
 		var fresh []*bridgev2.BackfillMessage
 		parts := 0
-		for _, msg := range batch.Messages {
+		for index, msg := range batch.Messages {
 			parts += len(msg.Parts)
 			if parts > 512 {
 				return false, errors.New("history page exceeds part limit")
@@ -71,6 +71,11 @@ func (d *DiscordClient) ConversationHistoryPage(ctx context.Context, p *bridgev2
 			if err != nil {
 				return false, err
 			}
+			msg, err = d.resolveFetchedCaption(p, msg, known)
+			if err != nil {
+				return false, err
+			}
+			batch.Messages[index] = msg
 			clone, err := missingRecoveryMessage(p.PortalKey, msg, known)
 			if err != nil {
 				return false, err

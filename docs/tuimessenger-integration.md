@@ -112,3 +112,21 @@ for the existing per-room paginated history path. Discovery still creates local
 room/state metadata and retains normal upstream subscription behaviour; it is
 not a zero-traffic or zero-resource mode. History requests remain bounded by
 the manual page and existing native rate-limit mechanisms.
+
+## Existing caption-part identities during history
+
+An attachment/caption update can rename the stored base part to the native
+attachment ID while retaining its original Matrix event ID. Native history may
+convert the same caption back into a single base part. Before missing-part
+filtering, both bounded history and recovery resolve that fetched representation
+to the existing part only when there is one merged base part and one numeric
+attachment mapping with the expected original base event ID, native message,
+portal/account, native and Matrix sender, millisecond timestamp and thread root.
+Verification and returned page IDs use that resolved representation too.
+
+The stored part and event IDs are never rewritten, and a resolved existing part
+is not submitted as a new SDK batch event. Named/unsupported parts keep their
+normal path. Multipart ambiguity, a different owner or a mismatched identity
+still fails conservatively. This is compatibility with the converter's existing
+edit representation, not permission to reuse a foreign mapping or repair a
+private database. Request/page limits and read/activity policy are unchanged.

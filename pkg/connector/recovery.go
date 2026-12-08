@@ -237,7 +237,7 @@ func (d *DiscordClient) refreshConversation(ctx context.Context, p *bridgev2.Por
 		}
 		var fresh []*bridgev2.BackfillMessage
 		next := anchor
-		for _, msg := range batch.Messages {
+		for index, msg := range batch.Messages {
 			id := discordid.ParseMessageID(msg.ID)
 			if compareMessageIDs(id, next) > 0 {
 				next = id
@@ -246,6 +246,11 @@ func (d *DiscordClient) refreshConversation(ctx context.Context, p *bridgev2.Por
 			if e != nil {
 				return true, e
 			}
+			msg, e = d.resolveFetchedCaption(p, msg, known)
+			if e != nil {
+				return true, e
+			}
+			batch.Messages[index] = msg
 			clone, e := missingRecoveryMessage(p.PortalKey, msg, known)
 			if e != nil {
 				return true, e
