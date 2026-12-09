@@ -97,6 +97,7 @@ func (d *DiscordClient) FetchMessages(ctx context.Context, fetchParams bridgev2.
 
 	var beforeID string
 	var afterID string
+	aroundID, _ := ctx.Value(messageContextKey{}).(string)
 
 	if fetchParams.AnchorMessage != nil {
 		anchorID := discordid.ParseMessageID(fetchParams.AnchorMessage.ID)
@@ -121,7 +122,13 @@ func (d *DiscordClient) FetchMessages(ctx context.Context, fetchParams bridgev2.
 	log.Debug().Msg("Fetching channel history for backfill")
 	var msgs []*discordgo.Message
 	var err error
-	if fetchParams.Forward {
+	if aroundID != "" {
+		if fetchParams.Forward || beforeID != "" || afterID != "" || fetchParams.ThreadRoot != "" || count != 50 {
+			<-d.historyFetchSem
+			return nil, errors.New("invalid message context fetch")
+		}
+		msgs, err = d.Session.ChannelMessages(channelID, 50, "", "", aroundID, opts...)
+	} else if fetchParams.Forward {
 		count = min(fetchParams.Count, 100)
 		msgs, err = d.fetchMessagesNewerThan(channelID, afterID, count, opts...)
 	} else {
@@ -141,6 +148,17 @@ func (d *DiscordClient) FetchMessages(ctx context.Context, fetchParams bridgev2.
 		}, nil
 	} else if err != nil {
 		return nil, d.tryWrappingError(ctx, err)
+	}
+
+	if aroundID != "" {
+		if len(msgs) > 50 {
+			return nil, errors.New("message context exceeds limit")
+		}
+		for _, msg := range msgs {
+			if msg == nil || msg.ChannelID != channelID || msg.Author == nil {
+				return nil, errors.New("message context response channel mismatch")
+			}
+		}
 	}
 
 	// Update our user cache with all of the users present in the response. This

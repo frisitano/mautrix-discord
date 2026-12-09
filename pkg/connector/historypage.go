@@ -60,69 +60,9 @@ func (d *DiscordClient) ConversationHistoryPage(ctx context.Context, p *bridgev2
 			last = native
 			proof = append(proof, native)
 		}
-		var fresh []*bridgev2.BackfillMessage
-		parts := 0
-		for index, msg := range batch.Messages {
-			parts += len(msg.Parts)
-			if parts > 512 {
-				return false, errors.New("history page exceeds part limit")
-			}
-			known, err := d.UserLogin.Bridge.DB.Message.GetAllPartsByID(ctx, p.Receiver, msg.ID)
-			if err != nil {
-				return false, err
-			}
-			msg, err = d.resolveFetchedCaption(p, msg, known)
-			if err != nil {
-				return false, err
-			}
-			batch.Messages[index] = msg
-			clone, err := missingRecoveryMessage(p.PortalKey, msg, known)
-			if err != nil {
-				return false, err
-			}
-			if len(msg.Parts) == 0 && len(known) == 0 {
-				placeholder := &database.Message{ID: msg.ID, Room: p.PortalKey, Timestamp: msg.Timestamp, SenderID: msg.Sender.Sender}
-				placeholder.SetFakeMXID()
-				if err = d.UserLogin.Bridge.DB.Message.Insert(ctx, placeholder); err != nil {
-					return false, err
-				}
-			}
-			if len(clone.Parts) > 0 {
-				fresh = append(fresh, clone)
-			}
-		}
-		if len(fresh) > 0 {
-			if err = p.Internal().SendBatch(ctx, d.UserLogin, fresh, true, false, false); err != nil {
-				return false, err
-			}
-		}
-		if err = d.verifyRecoveredParts(ctx, p, batch.Messages); err != nil {
+		ids, cursor, err = d.persistHistoryPage(ctx, p, batch)
+		if err != nil {
 			return false, err
-		}
-		for i, msg := range batch.Messages {
-			saved, err := d.UserLogin.Bridge.DB.Message.GetAllPartsByID(ctx, p.Receiver, msg.ID)
-			if err != nil {
-				return false, err
-			}
-			if len(saved) == 0 {
-				return false, errors.New("history cursor not persisted")
-			}
-			if i == 0 {
-				cursor = saved[0].MXID
-			}
-			for _, expected := range msg.Parts {
-				if expected.DontBridge {
-					continue
-				}
-				part, err := d.UserLogin.Bridge.DB.Message.GetPartByID(ctx, p.Receiver, msg.ID, expected.ID)
-				if err != nil {
-					return false, err
-				}
-				if part == nil || part.Room != p.PortalKey || part.MXID == "" || strings.HasPrefix(string(part.MXID), "~fake:") {
-					return false, errors.New("history part unavailable")
-				}
-				ids = append(ids, part.MXID)
-			}
 		}
 		d.recoveryMu.Lock()
 		defer d.recoveryMu.Unlock()
@@ -172,4 +112,79 @@ func (d *DiscordClient) captureHistoryLive(channel, message string) (string, str
 	}
 	d.historyLive[channel] = historyLiveBoundary{epoch, message}
 	return epoch, before
+}
+
+// persistHistoryPage retains exact converted part identities and verifies every
+// durable mapping before exposing page IDs. It never advances a recovery cursor
+// or supplies a read marker; callers own separate page/context continuity.
+func (d *DiscordClient) persistHistoryPage(ctx context.Context, p *bridgev2.Portal, batch *bridgev2.FetchMessagesResponse) ([]id.EventID, id.EventID, error) {
+	var ids []id.EventID
+	var cursor id.EventID
+	var err error
+	var fresh []*bridgev2.BackfillMessage
+	parts := 0
+	for index, msg := range batch.Messages {
+		parts += len(msg.Parts)
+		if parts > 512 {
+			return nil, "", errors.New("history page exceeds part limit")
+		}
+		known, err := d.UserLogin.Bridge.DB.Message.GetAllPartsByID(ctx, p.Receiver, msg.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		msg, err = d.resolveFetchedCaption(p, msg, known)
+		if err != nil {
+			return nil, "", err
+		}
+		batch.Messages[index] = msg
+		clone, err := missingRecoveryMessage(p.PortalKey, msg, known)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(msg.Parts) == 0 && len(known) == 0 {
+			placeholder := &database.Message{ID: msg.ID, Room: p.PortalKey, Timestamp: msg.Timestamp, SenderID: msg.Sender.Sender}
+			placeholder.SetFakeMXID()
+			if err = d.UserLogin.Bridge.DB.Message.Insert(ctx, placeholder); err != nil {
+				return nil, "", err
+			}
+		}
+		if len(clone.Parts) > 0 {
+			fresh = append(fresh, clone)
+		}
+	}
+	if len(fresh) > 0 {
+		if err = p.Internal().SendBatch(ctx, d.UserLogin, fresh, true, false, false); err != nil {
+			return nil, "", err
+		}
+	}
+	if err = d.verifyRecoveredParts(ctx, p, batch.Messages); err != nil {
+		return nil, "", err
+	}
+	for i, msg := range batch.Messages {
+		saved, err := d.UserLogin.Bridge.DB.Message.GetAllPartsByID(ctx, p.Receiver, msg.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(saved) == 0 {
+			return nil, "", errors.New("history cursor not persisted")
+		}
+		if i == 0 {
+			cursor = saved[0].MXID
+		}
+		for _, expected := range msg.Parts {
+			if expected.DontBridge {
+				continue
+			}
+			part, err := d.UserLogin.Bridge.DB.Message.GetPartByID(ctx, p.Receiver, msg.ID, expected.ID)
+			if err != nil {
+				return nil, "", err
+			}
+			if part == nil || part.Room != p.PortalKey || part.MXID == "" || strings.HasPrefix(string(part.MXID), "~fake:") {
+				return nil, "", errors.New("history part unavailable")
+			}
+			ids = append(ids, part.MXID)
+		}
+	}
+
+	return ids, cursor, nil
 }
